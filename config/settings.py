@@ -14,6 +14,7 @@ class Settings(BaseSettings):
 
     gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
     gemini_model: str = Field(default="gemini-3.5-flash", alias="GEMINI_MODEL")
+    github_token: str | None = Field(default=None, alias="GITHUB_TOKEN")
     static_analysis_timeout_seconds: int = Field(default=30, alias="STATIC_ANALYSIS_TIMEOUT_SECONDS")
     security_scan_timeout_seconds: int = Field(default=60, alias="SECURITY_SCAN_TIMEOUT_SECONDS")
     git_history_timeout_seconds: int = Field(default=15, alias="GIT_HISTORY_TIMEOUT_SECONDS")

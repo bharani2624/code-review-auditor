@@ -21,11 +21,11 @@
 | 3.5 | Orchestrator + `run_batch` + ReAct sub-agents + synthesizer | ✅ DONE |
 | 4 | Aggregator (`AggregatedFinding`) | ✅ DONE |
 | 5 | Fix Suggestion Agent | ✅ DONE |
-| 6 | Writer node + full graph wiring | ⏳ not started |
+| 6 | Writer node + full graph wiring | ✅ DONE |
 | 7 | README + demo | ⏳ not started |
 | 8 | GitHub Actions | ⏳ not started |
 
-**Next concrete action:** Phase 6, `src/auditor/nodes/writer_node.py` — the `writer_stub` currently just logs counts; Phase 6 replaces it with the real markdown report (and renders `fix_suggestions` per finding, tool_autofix vs llm_suggested visually distinguished).
+**Next concrete action:** Phase 7 — README (mermaid diagram, pitch, setup) + a demo script/doc under `examples/demo/` using a real public repo.
 
 ---
 
@@ -443,15 +443,117 @@ and the working tree stays byte-identical afterward.
 
 ---
 
-## Phase 6 — Writer node + full graph wiring ⏳ not started
+## Phase 6 — Writer node + full graph wiring ✅ DONE
 
-- [ ] `src/auditor/nodes/writer_node.py` — deterministic Python builds the markdown
-  table (file/line/severity/confidence/source tool/explanation/suggested fix);
-  Gemini only fills per-finding explanation text + summary paragraph, same retry pattern
-- [ ] Wire full graph: `orchestrator_node → run_batch_node → synthesizer_node →
-  aggregator → fix_suggestion_agent → writer → END`
-- [ ] Add `--pr <number>` CLI flag (PyGithub) as alternative to `--base/--head`
-- [ ] End-to-end manual verification against expanded `sample_bad_repo`
+- [x] `src/auditor/models/report.py` (new) — `FindingExplanation` (`finding_id`,
+  `explanation`) and `WriterOutput` (`summary`, `explanations: list[FindingExplanation]`).
+  Deliberately narrow: the LLM only ever produces prose, never structure.
+- [x] `src/auditor/prompts/nodes/writer.xml` (new) — same XML injection-resistance
+  convention as the other prompts; explicit rule that every `finding_id` must be
+  copied verbatim from a finding's `id`, never invented.
+- [x] `src/auditor/nodes/writer_node.py` — deterministic Python builds one markdown
+  section per finding (file:line/message header, a metadata table of source
+  tools + category, the explanation paragraph, then a "Suggested Fix" block).
+  Findings are sorted worst-severity-first so the most important issues surface
+  at the top of the report. Gemini (`.with_structured_output(WriterOutput)`,
+  same 1-retry-with-backoff wrapper as Day 2) fills only the per-finding
+  explanation text and the summary paragraph — never the table structure,
+  ordering, or any finding's underlying data. On LLM failure, falls back to
+  `_rule_based_writer_output` (templated summary sentence + each finding's own
+  tool message as its "explanation"). Contract enforcement: if the LLM's
+  response omits an explanation for some finding_id, a fallback explanation
+  (the finding's own message) is patched in — no finding is ever left
+  unnarrated in the final report.
+- [x] Suggested-fix rendering (visually distinct per source, per the original
+  spec): `tool_autofix` → "✓ deterministic fix" + fenced diff block;
+  `llm_suggested` → "🤖 AI-suggested, review before applying" + fenced diff
+  block; `none` → "no suggested fix" (+ the reason, if one was logged).
+- [x] `src/auditor/state.py` — `report_markdown: str` added.
+- [x] `src/auditor/graph.py` — `writer_stub` replaced with the real `writer`
+  node: `synthesizer → aggregator → fix_suggestion_agent → writer → END`.
+- [x] `review.py` — default output is now the rendered markdown report (matches
+  the point of having a writer at all); added a `--json` flag to print the raw
+  `aggregated_findings`/`fix_suggestions`/`git_history_signals` JSON instead,
+  for debugging/scripting.
+- [x] `--pr <number>` CLI flag — added via a new `src/auditor/github_integration.py`
+  module (`resolve_pr_refs(github_repo, pr_number)`, PyGithub). Resolves to the
+  PR's **base/head commit SHAs** (not branch names — SHAs are exact and don't
+  require the branch to still exist locally), then hands off to the existing
+  `get_diff(repo, base, head)` flow completely unchanged. `--github-repo`
+  (owner/repo slug) is required alongside `--pr`; a new `github_token` setting
+  (optional — unauthenticated calls work for public repos, just rate-limited
+  harder) was added to `config/settings.py` and `.env.example`. `PyGithub>=2.0`
+  added to `requirements.txt`.
+- [x] `tests/test_writer_node.py` (new) — section rendering + fix-label
+  wording, worst-severity-first sort order, LLM-failure fallback (templated
+  summary + each finding's own message), omitted-explanation contract
+  enforcement, empty-findings case. 4/4 passing.
+- [x] `tests/test_github_integration.py` (new) — missing-`--github-repo` raises
+  clearly, base/head SHA resolution via a mocked `Github` client, token-usage
+  path (confirms `Github(token)` is called when `settings.github_token` is
+  set). 3/3 passing.
+
+**7/7 new tests passing (writer + github_integration), 56/56 full suite.**
+
+### A real bug caught and fixed while writing `writer_node.py` (before it ever ran)
+
+The first draft of `_rule_based_writer_output` and the contract-enforcement
+patch in `writer_node.py` built `WriterOutput.explanations` by appending plain
+`dict`s (e.g. `{"finding_id": f.id, "explanation": f.message}`) into a list
+that elsewhere gets attribute-accessed as `e.finding_id`/`e.explanation` on the
+assumption every element is a `FindingExplanation` object. Pydantic's
+`model_copy(update=...)` does **not** validate/coerce its `update` values, so
+mixing raw dicts into that list would have produced an `AttributeError` the
+first time a fallback path fired (LLM failure, or an omitted finding_id) —
+exactly the paths meant to be the *safety net*, so this would have broken
+error handling at the moment it was needed most. Caught by re-reading the code
+before running it, not by a test catching it after the fact; fixed by
+constructing real `FindingExplanation(...)` instances in both places. Worth
+remembering generally: `model_copy(update=...)` skips validation, unlike
+constructing a model directly — don't rely on it to coerce raw dicts into
+nested model fields.
+
+### Verification (end-to-end, both the deterministic pipeline directly and the real CLI)
+
+- [x] Ran the full real deterministic pipeline (`run_ruff` → `run_semgrep` →
+  `run_git_history` → `aggregate_findings` → `fix_suggestion_agent_node` →
+  `writer_node`) directly against `sample_bad_repo`, bypassing only the LLM
+  layer (still exhausted from earlier phases' testing) — produced a complete,
+  correctly-sorted (error before warning), correctly-labeled
+  (`✓ deterministic fix` for both real findings, with real diff/replacement
+  text) markdown report via the graceful-degradation fallback path.
+- [x] Ran the real CLI (`review.py`) end-to-end against `sample_bad_repo` with
+  the full graph (`orchestrator → run_batch → synthesizer → aggregator →
+  fix_suggestion_agent → writer`) — confirmed the quota-exhaustion error
+  propagates cleanly through every stage (orchestrator falls back to
+  rule-based batch, all 3 sub-agents fail cleanly with the error captured,
+  synthesizer/aggregator/fix-suggestion all produce empty-but-valid outputs,
+  writer falls back to `_rule_based_writer_output`) and the CLI prints a
+  clean `# Code Review Report\n\nNo findings.` — no crash anywhere in the
+  7-node graph even under total LLM unavailability.
+- [x] Confirmed the `--head`-or-`--pr`-required CLI validation raises a clear
+  `typer.BadParameter` error when neither is given.
+- [x] Full test suite green: 56/56.
+- [ ] The `--pr` flag was **not** exercised against a real GitHub PR in this
+  session (no GitHub remote/PR available for `sample_bad_repo`, a purely
+  local fixture repo) — `resolve_pr_refs` is covered by mocked unit tests only.
+  Worth a real run against an actual PR before treating this as fully proven.
+- [ ] The writer's own LLM path (a real Gemini call filling real per-finding
+  explanations) was likewise not exercised live this session — same exhausted
+  free-tier quota noted in Phase 5. Covered by mocked tests only.
+
+### Exit criteria
+
+- [x] Deterministic Python owns the report's structure (sections, sort order,
+  metadata table); the LLM only ever contributes prose (explanations, summary)
+- [x] Two fix sources remain visually distinct in the rendered report
+- [x] Full graph wired end-to-end: `orchestrator_node → run_batch_node →
+  synthesizer_node → aggregator → fix_suggestion_agent → writer → END`
+- [x] `--pr` implemented as a genuine alternative to `--base`/`--head`,
+  resolving through the same `get_diff` path unchanged (not live-verified
+  against a real PR, per above)
+- [x] Full graph runs end-to-end against `sample_bad_repo`, including a
+  worst-case total-LLM-outage run, without crashing at any node
 
 ---
 

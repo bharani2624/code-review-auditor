@@ -6,19 +6,11 @@ from auditor.nodes.aggregator_node import aggregator_node
 from auditor.nodes.orchestrator_node import orchestrator_node
 from auditor.nodes.run_batch_node import run_batch_node
 from auditor.nodes.synthesizer_node import synthesizer_node
+from auditor.nodes.writer_node import writer_node
 from auditor.state import AuditState
 from auditor.workers.fix_suggestion_agent import fix_suggestion_agent_node
 
 logger = get_logger("auditor.graph")
-
-
-def _stub_writer_node(state: AuditState) -> dict:
-    logger.info(
-        "stub writer: %d aggregated finding(s), %d fix suggestion(s)",
-        len(state.get("aggregated_findings", [])),
-        len(state.get("fix_suggestions", [])),
-    )
-    return {}
 
 
 def _route_after_orchestrator(state: AuditState) -> str:
@@ -41,7 +33,7 @@ def build_graph():
     workflow.add_node("synthesizer", synthesizer_node)
     workflow.add_node("aggregator", aggregator_node)
     workflow.add_node("fix_suggestion_agent", fix_suggestion_agent_node)
-    workflow.add_node("writer_stub", _stub_writer_node)
+    workflow.add_node("writer", writer_node)
 
     workflow.set_entry_point("orchestrator")
     workflow.add_conditional_edges(
@@ -56,7 +48,7 @@ def build_graph():
     )
     workflow.add_edge("synthesizer", "aggregator")
     workflow.add_edge("aggregator", "fix_suggestion_agent")
-    workflow.add_edge("fix_suggestion_agent", "writer_stub")
-    workflow.add_edge("writer_stub", END)
+    workflow.add_edge("fix_suggestion_agent", "writer")
+    workflow.add_edge("writer", END)
 
     return workflow.compile(checkpointer=MemorySaver())

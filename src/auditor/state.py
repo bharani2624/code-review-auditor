@@ -16,4 +16,5 @@ class AuditState(TypedDict, total=False):
     git_history_errors: list[str]
     aggregated_findings: list[dict]
     fix_suggestions: list[dict]
+    report_markdown: str
     run_log_path: str
