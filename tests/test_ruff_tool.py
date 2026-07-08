@@ -29,7 +29,7 @@ def test_run_ruff_parses_findings():
     assert result.ok is True
     assert len(result.findings) == 1
     finding = result.findings[0]
-    assert finding.rule_code == "F401"
+    assert finding.rule_id == "F401"
     assert finding.file == "app.py"
     assert finding.line == 1
     assert finding.source_tool == "ruff"

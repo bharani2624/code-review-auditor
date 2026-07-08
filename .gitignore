@@ -12,3 +12,5 @@ credentials/*.json
 run_logs/
 .pytest_cache/
 .DS_Store
+
+examples/sample_bad_repo/node_modules/

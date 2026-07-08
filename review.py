@@ -32,7 +32,16 @@ def main(
         config=config,
     )
 
-    print(json.dumps(result.get("static_findings", []), indent=2))
+    print(
+        json.dumps(
+            {
+                "static_findings": result.get("static_findings", []),
+                "security_findings": result.get("security_findings", []),
+                "git_history_signals": result.get("git_history_signals", []),
+            },
+            indent=2,
+        )
+    )
     logger.info("run log written to %s", get_run_log_path())
 
 

@@ -3,20 +3,20 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-class RuffFinding(BaseModel):
+class Finding(BaseModel):
     file: str
     line: int
     column: int
-    rule_code: str
+    rule_id: str | None = None
     message: str
     severity: Literal["error", "warning", "info"] = "warning"
-    source_tool: Literal["ruff"] = "ruff"
+    source_tool: Literal["ruff", "eslint", "semgrep"]
     raw: dict = Field(default_factory=dict)
 
 
-class RuffRunResult(BaseModel):
+class ToolRunResult(BaseModel):
     ok: bool
-    findings: list[RuffFinding] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
     skipped_reason: str | None = None
     raw_stdout: str = ""
     exit_code: int | None = None
