@@ -8,6 +8,20 @@ from auditor.tools.ruff_tool import run_ruff
 _JS_TS_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx")
 
 
+# Input:  file_paths=["app.py", "ui.tsx", "README.md"],
+#         repo_path="/Users/abd/my-app", timeout=30
+#
+# Partition:
+#   py_files    = ["app.py"]          → run_ruff  →  ruff check --output-format=json app.py
+#   js_ts_files = ["ui.tsx"]          → run_eslint → eslint --format json ui.tsx
+#   README.md   ignored (not code)
+#
+# Output: {
+#   "findings": [Finding.model_dump() from ruff] + [Finding.model_dump() from eslint],
+#   "errors":   [skipped_reason, ...] for any tool that failed (ok=False),
+# }
+#
+# This is the only place that knows ruff↔Python / eslint↔JS-TS — callers just pass paths.
 def run_static_analysis(file_paths: list[str], repo_path: str, timeout: int) -> dict:
     """Single orchestrator-facing entry point for static analysis.
 
@@ -40,6 +54,8 @@ def build_static_analysis_tool(repo_path: str, timeout: int):
     def static_analysis_tool(file_paths: list[str]) -> str:
         """Run static analysis (ruff for Python, eslint for JS/TS) on the given
         file paths. Returns a JSON object with "findings" and "errors"."""
+        # Returns a JSON *string* (not a dict) so run_batch_node controls
+        # deserialization via json.loads(ToolMessage.content).
         return json.dumps(run_static_analysis(file_paths, repo_path, timeout))
 
     return static_analysis_tool

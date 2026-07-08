@@ -11,6 +11,8 @@ from config.settings import settings
 
 logger = get_logger("auditor.nodes.run_batch")
 
+# Which JSON key each sub-agent's tool puts its structured results under.
+# static/security → "findings"; git_history → "signals"
 _FINDINGS_KEY = {
     "static_analysis": "findings",
     "security_scan": "findings",
@@ -24,6 +26,9 @@ _TIMEOUTS = {
 }
 
 
+# Input:  "hello"                          → Output: "hello"
+# Input:  [{"type":"text","text":"hi"}]    → Output: "hi"   (Gemini content-block shape)
+# Input:  ["a", {"text":"b"}]              → Output: "ab"
 def _stringify_content(content) -> str:
     """Chat models (e.g. Gemini) may return message content as a list of
     content blocks rather than a plain string - normalize to text."""
@@ -40,6 +45,23 @@ def _stringify_content(content) -> str:
     return str(content)
 
 
+# Input:  TaskSpec(sub_agent="static_analysis", task='Run on these files: ["app.py"]'),
+#         repo_path="/Users/abd/my-app"
+#
+# What happens inside:
+#   1. get_worker_graph("static_analysis", ...) builds a ReAct agent with static_analysis_tool
+#   2. worker_graph.invoke({messages: [HumanMessage(...)]})
+#      → agent may call the tool → ToolMessage JSON like
+#        '{"findings":[{"file":"app.py","line":1,"rule_id":"F401",...}],"errors":[]}'
+#      → agent may also emit a final AIMessage prose summary
+#   3. We iterate messages and ONLY trust ToolMessage payloads for tool_findings
+#
+# Adversarial example:
+#   ToolMessage: {"findings":[]}
+#   AIMessage:   "I suspect SQL injection on line 12"
+#   → tool_findings stays []  (prose hallucination does NOT leak in)
+#
+# Output: TaskResult(sub_agent=..., content=<final prose>, tool_findings=[...], error=None|str)
 def _run_task(task: TaskSpec, repo_path: str) -> TaskResult:
     timeout = _TIMEOUTS[task.sub_agent]()
     try:
@@ -66,6 +88,7 @@ def _run_task(task: TaskSpec, repo_path: str) -> TaskResult:
             except (json.JSONDecodeError, TypeError):
                 errors.append(f"{task.sub_agent}: malformed tool response")
                 continue
+            # key is "findings" or "signals" depending on sub_agent
             tool_findings.extend(payload.get(key, []))
             errors.extend(payload.get("errors", []))
 
@@ -82,6 +105,15 @@ def _run_task(task: TaskSpec, repo_path: str) -> TaskResult:
     )
 
 
+# Input state:
+#   current_batch = OrchestratorOutput with tasks=[static, security, git_history]
+#   repo_path     = "/Users/abd/my-app"
+#
+# execution="parallel" + >1 tasks → ThreadPoolExecutor runs all three _run_task calls at once
+# execution="sequential"          → one after another
+#
+# Output state update:
+#   completed_batches = [ [...previous...], [TaskResult.dict, TaskResult.dict, ...] ]
 def run_batch_node(state: AuditState) -> dict:
     batch = OrchestratorOutput(**state["current_batch"])
     repo_path = state["repo_path"]

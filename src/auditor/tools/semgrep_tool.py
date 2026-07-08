@@ -9,6 +9,25 @@ logger = get_logger("auditor.tools.semgrep")
 _SEVERITY_MAP = {"ERROR": "error", "WARNING": "warning", "INFO": "info"}
 
 
+# Input:  file_paths=["app.py"], repo_path="/Users/abd/my-app", timeout=60
+#
+# Command used:
+#   semgrep --config=p/security-audit --json app.py
+#   (cwd = repo_path)
+#   `p/security-audit` is Semgrep's hosted security-audit ruleset.
+#
+# Example stdout (one finding):
+#   {"results":[{
+#      "check_id":"python.lang.security.audit.dangerous-system-call...",
+#      "path":"app.py","start":{"line":12,"col":5},
+#      "extra":{"message":"Detected system call...","severity":"WARNING"}
+#   }], "errors":[]}
+#
+# Exit codes treated as success: 0 or 1 (depends on whether --error was passed;
+# without --error, findings still exit 0).
+#
+# Output: ToolRunResult(ok=True, findings=[Finding(file="app.py", line=12,
+#         rule_id="python.lang.security...", source_tool="semgrep", ...)])
 def run_semgrep(file_paths: list[str], repo_path: str, timeout: int) -> ToolRunResult:
     if not file_paths:
         return ToolRunResult(ok=True, skipped_reason="no files to scan")
@@ -42,6 +61,8 @@ def run_semgrep(file_paths: list[str], repo_path: str, timeout: int) -> ToolRunR
         )
 
     try:
+        # Semgrep wraps results in an object ({"results":[...]}), unlike ruff/eslint
+        # which emit a bare list — hence "or {}".
         raw = json.loads(proc.stdout or "{}")
     except json.JSONDecodeError:
         logger.error("semgrep produced non-JSON output")
@@ -58,6 +79,7 @@ def run_semgrep(file_paths: list[str], repo_path: str, timeout: int) -> ToolRunR
             column=result["start"]["col"],
             rule_id=result["check_id"],
             message=result.get("extra", {}).get("message", ""),
+            # Map Semgrep's UPPER severity strings onto our lowercase Literal
             severity=_SEVERITY_MAP.get(result.get("extra", {}).get("severity", ""), "warning"),
             source_tool="semgrep",
             raw=result,

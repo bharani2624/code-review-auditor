@@ -10,9 +10,14 @@ from config.settings import settings
 
 logger = get_logger("auditor.tools.git_history")
 
+# Commit subjects matching any of these words count as "fix" commits
 _FIX_RE = re.compile(r"\b(fix|bug|revert|hotfix)\b", re.I)
 
 
+# Input:  [12, 13, 14, 20, 21]
+# Output: [(12, 14), (20, 21)]   — contiguous runs collapsed into (start, end) pairs
+#
+# Why: git log -L wants a start,end span, not a scattered list of line numbers.
 def _group_contiguous(lines: list[int]) -> list[tuple[int, int]]:
     if not lines:
         return []
@@ -29,6 +34,20 @@ def _group_contiguous(lines: list[int]) -> list[tuple[int, int]]:
     return ranges
 
 
+# Input:  args=["--follow", "-s", "--max-count=10", "--pretty=format:%s", "--", "app.py"],
+#         repo_path="/Users/abd/my-app", timeout=30
+#
+# Command used:
+#   git log --follow -s --max-count=10 --pretty=format:%s -- app.py
+#   (cwd = repo_path)
+#
+# Example stdout:
+#   fix: handle null user
+#   refactor auth helper
+#   hotfix: race on login
+#
+# Output: ["fix: handle null user", "refactor auth helper", "hotfix: race on login"]
+#         or None if git exited non-zero
 def _run_git_log(args: list[str], repo_path: str, timeout: int) -> list[str] | None:
     proc = subprocess.run(
         ["git", "log", *args],
@@ -42,6 +61,15 @@ def _run_git_log(args: list[str], repo_path: str, timeout: int) -> list[str] | N
     return [line for line in proc.stdout.splitlines() if line.strip()]
 
 
+# Input:  file_path="app.py", ranges=[(12, 14)], repo_path=..., timeout=30, max_commits=10
+#
+# Commands used (prefer line-range history, fall back to whole-file):
+#   Per range:
+#     git log -L 12,14:app.py -s --max-count=10 --pretty=format:%s
+#   If -L fails (rename/binary/old git), fall back:
+#     git log --follow -s --max-count=10 --pretty=format:%s -- app.py
+#
+# Output: list of commit subjects (may have duplicates across overlapping ranges)
 def _collect_subjects(
     file_path: str, ranges: list[tuple[int, int]], repo_path: str, timeout: int, max_commits: int
 ) -> list[str]:
@@ -66,6 +94,26 @@ def _collect_subjects(
     return subjects
 
 
+# Input:  file_paths=["app.py"],
+#         line_ranges={"app.py": [12, 13, 14]},
+#         repo_path="/Users/abd/my-app", timeout=30
+#
+# Risk rules after collecting subjects:
+#   fix_commit_count >= 2  → risk_note = "recurring fix history"
+#   touch_count >= 5       → risk_note = "frequently modified"
+#   else                   → risk_note = ""
+#
+# Output: {
+#   "signals": [{
+#     "file": "app.py",
+#     "line_ranges": [[12, 14]],
+#     "touch_count": 3,
+#     "fix_commit_count": 2,
+#     "risk_note": "recurring fix history",
+#     "raw_commit_subjects": ["fix: ...", "hotfix: ...", "refactor ..."],
+#   }],
+#   "errors": [],
+# }
 def run_git_history(
     file_paths: list[str],
     line_ranges: dict[str, list[int]],
@@ -128,6 +176,7 @@ def build_git_history_tool(repo_path: str, timeout: int):
         a mapping of file path to the list of added line numbers for that file,
         taken verbatim from the task instructions. Returns a JSON object with
         "signals" and "errors"."""
+        # LLM can only supply file_paths + line_ranges; repo_path/timeout are closed over.
         return json.dumps(
             run_git_history(
                 file_paths, line_ranges, repo_path, timeout, settings.git_history_max_commits

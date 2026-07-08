@@ -7,6 +7,18 @@ from auditor.tools.semgrep_tool import run_semgrep
 _SCANNABLE_EXTENSIONS = (".py", ".js", ".jsx", ".ts", ".tsx")
 
 
+# Input:  file_paths=["app.py", "README.md"],
+#         repo_path="/Users/abd/my-app", timeout=60
+#
+# Filter: scannable = ["app.py"]   (README.md dropped)
+#
+# Command (via run_semgrep):
+#   semgrep --config=p/security-audit --json app.py
+#
+# Output: {
+#   "findings": [Finding.model_dump(), ...],
+#   "errors":   ["semgrep not installed"]  # only if ok=False
+# }
 def run_security_scan(file_paths: list[str], repo_path: str, timeout: int) -> dict:
     """Single orchestrator-facing entry point for security scanning.
 

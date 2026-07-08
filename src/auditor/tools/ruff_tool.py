@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 
 from auditor.logging_utils import get_logger
@@ -7,6 +8,22 @@ from auditor.models.findings import Finding, ToolRunResult
 logger = get_logger("auditor.tools.ruff")
 
 
+# Input:  file_paths=["app.py"], repo_path="/Users/abd/my-app", timeout=30
+#
+# Command used:
+#   ruff check --output-format=json app.py
+#   (cwd = repo_path)
+#
+# Example stdout (one unused-import violation):
+#   [{"filename":"/Users/abd/my-app/app.py","location":{"row":1,"column":8},
+#     "end_location":{"row":1,"column":10},"code":"F401",
+#     "message":"`os` imported but unused",...}]
+#
+# Exit codes treated as success: 0 (clean) or 1 (violations found).
+# Anything else → ToolRunResult(ok=False, skipped_reason="ruff exit code N").
+#
+# Output: ToolRunResult(ok=True, findings=[Finding(file="app.py", line=1,
+#         rule_id="F401", source_tool="ruff", severity="warning", ...)])
 def run_ruff(file_paths: list[str], repo_path: str, timeout: int) -> ToolRunResult:
     if not file_paths:
         return ToolRunResult(ok=True, skipped_reason="no python files")
@@ -46,11 +63,23 @@ def run_ruff(file_paths: list[str], repo_path: str, timeout: int) -> ToolRunResu
 
     findings = [
         Finding(
-            file=item["filename"],
+            # ruff's JSON output reports absolute paths regardless of cwd;
+            # normalize to repo-relative so file paths match across tools
+            # (semgrep, git history) for the aggregator's cross-tool dedup.
+            #
+            # Input:  item["filename"] = "/Users/abd/my-app/app.py", repo_path="/Users/abd/my-app"
+            # Output: "app.py"
+            file=(
+                os.path.relpath(item["filename"], repo_path)
+                if os.path.isabs(item["filename"])
+                else item["filename"]
+            ),
             line=item["location"]["row"],
             column=item["location"]["column"],
             rule_id=item["code"],
             message=item["message"],
+            # E* codes (pycodestyle errors) → "error"; everything else → "warning"
+            # e.g. "E501" → error, "F401" → warning
             severity="error" if (item.get("code") or "").startswith("E") else "warning",
             source_tool="ruff",
             raw=item,

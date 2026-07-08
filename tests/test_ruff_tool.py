@@ -36,6 +36,23 @@ def test_run_ruff_parses_findings():
     assert finding.raw["code"] == "F401"
 
 
+def test_run_ruff_normalizes_absolute_filename_to_relative():
+    ruff_json = json.dumps(
+        [
+            {
+                "filename": "/tmp/fake_repo/app.py",
+                "location": {"row": 1, "column": 1},
+                "code": "F401",
+                "message": "`os` imported but unused",
+            }
+        ]
+    )
+    with patch("subprocess.run", side_effect=_fake_run(1, ruff_json)):
+        result = run_ruff(["app.py"], "/tmp/fake_repo", timeout=30)
+
+    assert result.findings[0].file == "app.py"
+
+
 def test_run_ruff_no_files_returns_empty():
     result = run_ruff([], "/tmp/fake_repo", timeout=30)
     assert result.ok is True

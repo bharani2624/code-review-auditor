@@ -43,6 +43,29 @@ def test_run_eslint_parses_findings():
     assert finding.raw["ruleId"] == "no-unused-vars"
 
 
+def test_run_eslint_normalizes_absolute_filepath_to_relative():
+    eslint_json = json.dumps(
+        [
+            {
+                "filePath": "/tmp/fake_repo/app.js",
+                "messages": [
+                    {
+                        "ruleId": "no-unused-vars",
+                        "severity": 1,
+                        "message": "'unusedVar' is assigned a value but never used.",
+                        "line": 1,
+                        "column": 7,
+                    }
+                ],
+            }
+        ]
+    )
+    with patch("subprocess.run", side_effect=_fake_run(1, eslint_json)):
+        result = run_eslint(["app.js"], "/tmp/fake_repo", timeout=30)
+
+    assert result.findings[0].file == "app.js"
+
+
 def test_run_eslint_no_files_returns_empty():
     result = run_eslint([], "/tmp/fake_repo", timeout=30)
     assert result.ok is True

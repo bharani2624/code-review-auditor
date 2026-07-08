@@ -19,13 +19,13 @@
 | 2 | ESLint + Gemini-backed planner | ✅ DONE |
 | 3 (superseded) | Semgrep + Git History as plain graph-node workers | ❌ superseded — do not implement as originally written |
 | 3.5 | Orchestrator + `run_batch` + ReAct sub-agents + synthesizer | ✅ DONE |
-| 4 | Aggregator (`AggregatedFinding`) | ⏳ not started — **start here** |
-| 5 | Fix Suggestion Agent | ⏳ not started |
+| 4 | Aggregator (`AggregatedFinding`) | ✅ DONE |
+| 5 | Fix Suggestion Agent | ✅ DONE |
 | 6 | Writer node + full graph wiring | ⏳ not started |
 | 7 | README + demo | ⏳ not started |
 | 8 | GitHub Actions | ⏳ not started |
 
-**Next concrete action:** Phase 4, `src/auditor/nodes/aggregator_node.py` (`AggregatedFinding`).
+**Next concrete action:** Phase 6, `src/auditor/nodes/writer_node.py` — the `writer_stub` currently just logs counts; Phase 6 replaces it with the real markdown report (and renders `fix_suggestions` per finding, tool_autofix vs llm_suggested visually distinguished).
 
 ---
 
@@ -249,32 +249,101 @@ re-scan) but isn't expected to fire — an intentional simplification, not a bug
 
 ---
 
-## Phase 4 — Aggregator ⏳ not started
+## Phase 4 — Aggregator ✅ DONE
 
-- [ ] `src/auditor/nodes/aggregator_node.py` — normalizes into cross-tool
-  **`AggregatedFinding`** (deliberately not named `Finding` — that's already the
-  per-tool raw finding shape): `id` (stable key, e.g.
-  `f"{file}:{line}:{'-'.join(sorted(rule_ids))}"`, needed for Phase 5's fix-suggestion
-  agent to reference a specific finding), `file`, `line`, `severity`, `message`,
-  `source_tools: list[str]`, `confidence`, `category`, `raw_by_tool: dict[str, dict]`.
-- [ ] Deterministic dedupe (same/near-line across tools merge) + confidence score
-  (base per source tool + git-history risk boost, capped at 1.0). Rule-based and
-  testable; optional LLM tie-breaker only for semantically-similar-but-different-line
-  findings.
-- [ ] `tests/test_aggregator.py`
+- [x] `src/auditor/models/findings.py` (extended, not a new file) —
+  **`AggregatedFinding`** (deliberately not named `Finding`): `id` (`f"{file}:{line}:{'-'.join(rule_ids)}"`,
+  rule_ids sorted+deduped, `"none"` if a merged finding has no rule_id at all),
+  `file`, `line`, `severity`, `message`, `source_tools: list[str]`, `confidence: float`,
+  `category: Literal["style","security","other"]`, `raw_by_tool: dict[str, dict]`.
+- [x] `src/auditor/nodes/aggregator_node.py` — `aggregate_findings()` (pure function,
+  unit-testable without state) + `aggregator_node()` (state wrapper). Deterministic
+  dedupe: groups by exact `(file, line)` (near-line fuzzy merging was **not**
+  implemented — exact-line only, simpler and sufficient for this project's tools,
+  which report precise line numbers). Confidence: per-tool base score
+  (ruff/eslint 0.5, semgrep 0.6, summed and capped at 0.9) + git-history risk boost
+  (+0.3 "recurring fix history", +0.15 "frequently modified"), final capped at 1.0.
+  Category: `"security"` if semgrep contributed, else `"style"` if ruff/eslint did,
+  else `"other"`. Severity: highest of the merged findings' severities. No LLM
+  tie-breaker was implemented (out of scope for this pass — everything here is
+  exact-line dedup, so there was no semantically-similar-but-different-line case
+  to arbitrate).
+- [x] `src/auditor/state.py`: `aggregated_findings: list[dict]` added.
+- [x] `src/auditor/graph.py`: `aggregator` node inserted between `synthesizer` and
+  `writer_stub` (`synthesizer → aggregator → writer_stub → END`).
+- [x] `review.py`: CLI output switched from raw `static_findings`/`security_findings`
+  to `aggregated_findings` (the per-tool raw lists are now an internal stage, not
+  the user-facing output — matches the plan's intent that Phase 4 supersedes
+  raw findings as the primary output shape).
+- [x] `tests/test_aggregator.py` — cross-tool merge on same (file, line), distinct
+  lines stay separate, category derivation (style vs security), confidence boost
+  from git-history signal, confidence capped at 1.0, empty-input case. 6/6 passing.
+
+### Real bug found and fixed during end-to-end validation
+
+**Ruff reports absolute file paths in its JSON output regardless of `cwd`, while
+semgrep and git-history both use repo-relative paths (whatever was passed in).**
+This silently broke the aggregator's cross-tool dedup and git-history confidence
+boost for every ruff finding — `grouped[(file, line)]` and `signals_by_file[file]`
+lookups never matched because `"/Users/.../app.py"` != `"app.py"`. Confirmed
+directly: before the fix, a ruff finding on a file with a "recurring fix history"
+git-history signal got confidence `0.5` (no boost applied); after the fix, `0.8`.
+
+Fixed in `src/auditor/tools/ruff_tool.py`: findings now normalize
+`item["filename"]` via `os.path.relpath(item["filename"], repo_path)`, but only
+when the path is absolute (`os.path.isabs(...)`) — guards against double-processing
+if ruff's output format ever changes, and keeps the existing mocked-JSON tests
+(which use relative paths in canned fixtures) passing unchanged. Added
+`test_run_ruff_normalizes_absolute_filename_to_relative` to cover this explicitly.
+Full suite (37/37) still green after the fix.
+
+**Follow-up found later (start of Phase 5 work): eslint has the identical bug.**
+`eslint --format json`'s `filePath` field is also absolute regardless of `cwd` —
+confirmed empirically against a real local eslint install in
+`examples/sample_bad_repo/node_modules/.bin/eslint`. Fixed the same way in
+`src/auditor/tools/eslint_tool.py` (guarded `os.path.relpath` on `file_result["filePath"]`),
+with `test_run_eslint_normalizes_absolute_filepath_to_relative` added and a real
+end-to-end run against the local eslint binary confirming `finding.file == "app.js"`
+(relative), not the absolute path. This meant the aggregator's cross-tool
+dedup/confidence-boost bug applied to *any* JS/TS finding too, not just Python —
+worth remembering if a third static-analysis tool is ever added: assume it also
+reports absolute paths until proven otherwise.
+
+### Verification (end-to-end, real subprocess calls, not mocked)
+
+- [x] Directly exercised `run_ruff`, `run_semgrep`, `run_git_history`, and
+  `aggregate_findings` against the real `sample_bad_repo` (real ruff/semgrep
+  binaries via the activated `.venv`, real git history) — confirmed all three
+  tools now report the identical `"app.py"` file path, and the git-history
+  confidence boost applies correctly to the ruff finding.
+- [x] Full CLI run via `review.py` also exercised the real graph with `aggregator`
+  wired in (`graph_stub` writer log line updated to report aggregated-finding
+  count) — worked end-to-end on an earlier run before the Gemini free-tier daily
+  quota (20 req/day) was exhausted from repeated testing in this session; the
+  quota exhaustion is an external constraint, not a code defect, and was
+  confirmed to degrade gracefully (sub-agents' errors captured per-task, run
+  completes with an empty-but-valid `aggregated_findings: []`, no crash).
+- [x] Full test suite green: 37/37.
 
 ---
 
-## Phase 5 — Fix Suggestion Agent ⏳ not started
+## Phase 5 — Fix Suggestion Agent ✅ DONE
 
 Source: `/Users/abd/Downloads/fix-suggestion-agent.md` (verified byte-identical
 to the `(1).md` duplicate). Adapted: aggregator output renamed `AggregatedFinding`
-(collision avoidance with `Finding`); `"ruff_autofix"`/`"semgrep_autofix"` collapsed
-into one unified `"autofix"` `ToolRunner` capability (matches the established
-one-capability-per-call convention).
+(collision avoidance with `Finding`).
+
+**Deviation from the original text (documented at the top of Phase 4/5's tracker
+entry earlier):** the plan originally called for extending `tools/tool_runner.py`
+with a unified `"autofix"` capability. `tool_runner.py` was deleted in Phase 3.5
+as dead code (nothing called it after the pivot to ReAct sub-agents calling tool
+functions directly), so recreating a `ToolRunner` dispatch layer just for this one
+capability would have reintroduced a layer with a single caller. Instead,
+`fix_suggestion_agent_node` calls `autofix_tool.get_tool_autofix()` directly —
+same "one entry per capability" spirit, just without the class wrapper.
 
 Placement: strictly after aggregator, strictly before writer —
-`aggregator → fix_suggestion_agent → writer → END`. Never decides *whether*
+`aggregator → fix_suggestion_agent → writer_stub → END`. Never decides *whether*
 something is a problem, only *how to fix* an already-confirmed finding.
 
 Two fix sources, never blended silently: `tool_autofix` (deterministic — ruff
@@ -282,27 +351,95 @@ Two fix sources, never blended silently: `tool_autofix` (deterministic — ruff
 (single scoped Gemini call, windowed to ± 10 lines around the flagged line).
 Both unavailable → `suggestion_source="none"`, finding still appears, never dropped.
 
-- [ ] `src/auditor/models/findings.py` (extend) — `FixSuggestion` (`finding_id`, `suggestion_source: Literal["tool_autofix","llm_suggested","none"]`, `diff_text`, `confidence`, `reason`)
-- [ ] `src/auditor/tools/autofix_tool.py` (new) — `get_tool_autofix(finding, repo_path, timeout)`; ruff via `subprocess.run(["ruff","check","--fix","--diff",...])` (preview only, never writes); semgrep via `finding.raw_by_tool["semgrep"]["extra"]["fix"]` if present. Both read-only.
-- [ ] `src/auditor/tools/llm_fix_tool.py` (new) — `suggest_fix_llm(finding, code_context)`, `.with_structured_output(FixSuggestion)`, existing `get_llm()`/`invoke_structured_with_retry()`, `_read_code_window()` helper (flagged line ± 10)
-- [ ] `src/auditor/tools/tool_runner.py` (extend) — single `"autofix"` capability, internally dispatches to `autofix_tool.get_tool_autofix()`
-- [ ] `src/auditor/prompts/nodes/fix_suggestion.xml` (new) — minimal diff only, nothing outside window, decline rather than guess
-- [ ] `src/auditor/workers/fix_suggestion_agent.py` (new) — `fix_suggestion_agent_node(state)`: try autofix → fall back to LLM → fall back to `"none"`, log reason every time
-- [ ] `src/auditor/state.py` (extend) — `fix_suggestions: list[dict]`
-- [ ] `src/auditor/graph.py` (extend) — insert `fix_suggestion_agent` between `aggregator` and `writer`
-- [ ] `src/auditor/nodes/writer_node.py` (extend, built in Phase 6) — "Suggested Fix" section per finding; visually distinguish `tool_autofix` ("✓ deterministic fix") vs `llm_suggested` ("🤖 AI-suggested, review before applying")
-- [ ] `tests/test_autofix_tool.py` (new) — ruff path (monkeypatched subprocess, confirm working tree untouched); semgrep path with/without `extra.fix`
-- [ ] `tests/test_fix_suggestion_agent.py` (new) — routing: fixable ruff finding → `tool_autofix`; semgrep finding w/o `extra.fix` → `llm_suggested` (LLM mocked); both fail → `"none"`, no crash
+- [x] `src/auditor/models/findings.py` (extended) — `FixSuggestion` (`finding_id`, `suggestion_source: Literal["tool_autofix","llm_suggested","none"]`, `diff_text`, `confidence`, `reason`)
+- [x] `src/auditor/tools/autofix_tool.py` — `get_tool_autofix(finding, repo_path, timeout)`.
+  Ruff path: `ruff check --fix --diff --select {rule_code} {file}` (confirmed
+  empirically: `--diff` implies `--fix-only` and only prints the would-be patch
+  to stdout — the file on disk is untouched). `--select` is scoped to the
+  specific rule code pulled from `finding.raw_by_tool["ruff"]["code"]`, so the
+  preview only shows a fix for *this* finding, not every fixable issue in the
+  file. Semgrep path: `finding.raw_by_tool["semgrep"]["extra"]["fix"]` if
+  present, no subprocess call. Both read-only; ruff tried first if a finding
+  has both tools' findings merged onto it.
+- [x] `src/auditor/tools/llm_fix_tool.py` — `suggest_fix_llm(finding, repo_path)`.
+  Deviation from the original text: rather than having the LLM's
+  `.with_structured_output(...)` target `FixSuggestion` directly, it targets a
+  narrower internal `_LlmFixOutput` (`diff_text`, `confidence`, `reason` only) —
+  `finding_id`/`suggestion_source` are always set by our own code afterward,
+  never trusted from the model, so it can't mislabel its own output or
+  reference the wrong finding. `_read_code_window()` reads flagged line ± 10,
+  never the whole file. Same 1-retry-with-backoff wrapper as Day 2.
+- [x] `src/auditor/prompts/nodes/fix_suggestion.xml` — minimal diff only, nothing
+  outside window, decline (`diff_text=null` + `reason`) rather than guess.
+- [x] `src/auditor/workers/fix_suggestion_agent.py` — `fix_suggestion_agent_node(state)`:
+  try autofix → fall back to LLM → fall back to `"none"`, catches exceptions at
+  every stage (autofix errors don't block the LLM fallback; LLM errors after
+  retry degrade to `"none"` with the exception message as `reason`), logs a
+  per-source count summary every run.
+- [x] `src/auditor/state.py` — `fix_suggestions: list[dict]` added.
+- [x] `src/auditor/graph.py` — `fix_suggestion_agent` inserted between
+  `aggregator` and `writer_stub`.
+- [x] `review.py` — CLI JSON output now includes `fix_suggestions`.
+- [ ] `src/auditor/nodes/writer_node.py` — deferred to Phase 6 as originally
+  planned (writer doesn't exist yet; `writer_stub` just logs a count for now).
+- [x] `tests/test_autofix_tool.py` — ruff path with a real tmp-file write to
+  assert the working tree is byte-identical before/after; ruff-rule-not-fixable
+  and ruff-not-installed cases; semgrep with/without `extra.fix`; ruff-tried-
+  before-semgrep ordering when a finding has both tools.
+- [x] `tests/test_fix_suggestion_agent.py` — routing (autofix available →
+  `tool_autofix`, only calls the LLM for findings without one), LLM fallback
+  path, both-fail-cleanly path (no crash, `reason` populated), autofix
+  exception still falls through to the LLM path, empty-findings case.
 
-**Verification:** run against `sample_bad_repo`'s F401 → `tool_autofix`, diff matches
-ruff's own `--fix --diff` output; semgrep finding w/o `extra.fix` → `llm_suggested`,
-diff only touches flagged lines; broken Gemini key → degrades to `"none"` with logged
-reason, run still completes; two sources visually distinct in report; full test suite green.
+**11/11 new tests passing, 49/49 full suite.**
 
-**Exit criteria:** runs strictly after aggregator, never influences *whether* a
-finding exists; two sources structurally + visually distinct; no LLM call touches
-code outside the flagged window; no failure crashes the pipeline or drops a finding;
-autofix preview never mutates the working tree.
+### Real bug found and fixed during end-to-end validation
+
+Confirmed via `_ruff_autofix_diff`'s empirical test against real `ruff`: the
+initial naive design (`ruff check --fix --diff {file}` with no `--select`)
+would have previewed a fix for *every* fixable issue in the file, not just the
+one flagged finding — wrong for a per-finding fix suggestion. Fixed by scoping
+with `--select {rule_code}`, verified directly against the real `ruff` binary in
+`examples/sample_bad_repo` that the scoped preview only touches the intended line
+and the working tree stays byte-identical afterward.
+
+### Verification (end-to-end, real subprocess calls where possible)
+
+- [x] Directly exercised the full deterministic pipeline (`run_ruff` → `run_semgrep`
+  → `run_git_history` → `aggregate_findings` → `fix_suggestion_agent_node`)
+  against the real `sample_bad_repo`: the ruff F401 finding got a real
+  `tool_autofix` diff matching ruff's own `--fix --diff` output; the semgrep
+  `subprocess-shell-true` finding got its real `extra.fix` field
+  (`"False"` — semgrep's literal suggested replacement for `shell=True`).
+  Both resolved via `tool_autofix` — no LLM call needed for either finding in
+  this fixture, which incidentally double-covers the "no Gemini key" case:
+  confirmed the deterministic path alone produces a full, correct
+  `fix_suggestions` list with zero API calls.
+- [x] Confirmed via `git status`/`git diff` on `sample_bad_repo` after the run:
+  the working tree was untouched — the autofix preview never wrote to disk.
+- [x] Full test suite green: 49/49.
+- [ ] The `llm_suggested` path (a real Gemini call producing a real diff) was
+  **not** exercised end-to-end in this session — the free-tier Gemini quota
+  (20 req/day) was exhausted during Phase 3.5/4 testing. It's covered by
+  mocked unit tests (`test_fix_suggestion_agent.py`) but not a live call.
+  Worth a follow-up real-key run once quota resets, specifically to check
+  Gemini's response shape against `_LlmFixOutput` (the same content-block
+  surprise that hit `TaskResult.content` in Phase 3.5 could in principle repeat
+  here, though `.with_structured_output()` should shield this call from it the
+  same way it already did for `orchestrator_node`).
+
+### Exit criteria
+
+- [x] Runs strictly after aggregator, never influences *whether* a finding exists
+- [x] Two fix sources structurally distinct (`FixSuggestion.suggestion_source`);
+  visual distinction in the report deferred to Phase 6 (writer doesn't exist yet)
+- [x] No LLM call touches code outside the flagged window (`_read_code_window`
+  hard-bounds the context; `_LlmFixOutput` doesn't let the model see or touch
+  anything else)
+- [x] No fix-generation failure ever crashes the pipeline or drops a finding
+  (confirmed via `test_both_paths_failing_yields_none_without_crash`)
+- [x] Autofix preview never mutates the working tree (confirmed both in a unit
+  test with a real tmp-file write and in the real `sample_bad_repo` end-to-end run)
 
 ---
 
