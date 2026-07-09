@@ -2,11 +2,10 @@ import json
 
 from langchain_core.tools import tool
 
+from auditor.constants import JS_TS_EXTENSIONS
 from auditor.context import get_repo_path, get_tool_timeout
 from auditor.tools.eslint_tool import run_eslint
 from auditor.tools.ruff_tool import run_ruff
-
-_JS_TS_EXTENSIONS = (".js", ".jsx", ".ts", ".tsx")
 
 
 # Input:  file_paths=["app.py", "ui.tsx", "README.md"],
@@ -32,7 +31,7 @@ def run_static_analysis(file_paths: list[str], repo_path: str, timeout: int) -> 
     handles which language - callers never need to know ruff vs. eslint exists.
     """
     py_files = [f for f in file_paths if f.endswith(".py")]
-    js_ts_files = [f for f in file_paths if f.endswith(_JS_TS_EXTENSIONS)]
+    js_ts_files = [f for f in file_paths if f.endswith(JS_TS_EXTENSIONS)]
 
     ruff_result = run_ruff(py_files, repo_path, timeout)
     eslint_result = run_eslint(js_ts_files, repo_path, timeout)

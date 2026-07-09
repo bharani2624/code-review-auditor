@@ -23,9 +23,9 @@
 | 5 | Fix Suggestion Agent | ✅ DONE |
 | 6 | Writer node + full graph wiring | ✅ DONE |
 | 7 | README + demo | ✅ DONE |
-| 8 | GitHub Actions | ⏳ not started |
+| 8 | GitHub Actions | ✅ DONE (built, not live-tested — no GitHub remote in this environment) |
 
-**Next concrete action:** Phase 8 — GitHub Actions workflow (built last, per explicit ordering).
+**Next concrete action:** none remaining from the original 8-phase plan. All phases built. The one open item is pushing this repo to a real GitHub remote to actually fire Phase 8's workflow for the first time — see Phase 8's Verification section.
 
 ---
 
@@ -779,11 +779,102 @@ and noticeably faster inference.
 
 ---
 
-## Phase 8 — GitHub Actions ⏳ not started (built last, per explicit ordering)
+## Phase 8 — GitHub Actions ✅ DONE (built last, per explicit ordering)
 
-- [ ] `.github/workflows/review.yml` — trigger on `pull_request`, `fetch-depth: 0`,
-  install ruff/eslint/semgrep, run CLI against PR head/base SHAs, post result as PR
-  comment via `GITHUB_TOKEN`
+- [x] **`.github/workflows/review.yml`** — triggers on `pull_request`
+  (`opened`/`synchronize`/`reopened`); `actions/checkout@v4` with
+  `fetch-depth: 0` (full history — `get_diff`/`run_git_history` need real
+  ancestry, not just the merge commit); installs Python deps + `pip install -e .`
+  (registers the `code-review-auditor` console command, same as local dev,
+  per Phase 7); `actions/setup-node` + best-effort `npm install -g eslint`
+  (allowed to fail — the pipeline already degrades gracefully if eslint is
+  missing, same as local); runs `code-review-auditor --repo . --base
+  "${{ github.event.pull_request.base.sha }}" --head "${{
+  github.event.pull_request.head.sha }}" --output review.md`; posts the
+  report via `gh pr comment --body-file review.md` using the auto-provisioned
+  `GITHUB_TOKEN`; uploads `run_logs/` as a build artifact (`if: always()`) —
+  a small addition beyond the original plan text, since preserving the audit
+  trail from every CI run directly reinforces the project's core pitch.
+- [x] **Deliberate deviation from the plan text**: uses the PR event's own
+  `base.sha`/`head.sha` directly rather than routing through the `--pr
+  <number> --github-repo <slug>` CLI flag built in Phase 6. Both would work,
+  but the workflow already has both SHAs for free from `github.event
+  .pull_request` — going through `--pr` would mean a second, redundant
+  GitHub API call (via `resolve_pr_refs`) just to re-derive information the
+  workflow already has. `--pr` remains the right choice for **manual**
+  invocation (reviewing a PR from your own terminal, where you don't have an
+  Actions event payload to read SHAs from) — the CLI supports both, workflow
+  and human each use whichever is actually convenient for them.
+- [x] **Supports both LLM providers** (per the Post-Phase-7 addition above) —
+  `LLM_PROVIDER` repo variable (defaults to `"gemini"`, matching the app's own
+  default) selects between `GEMINI_API_KEY`/`GROQ_API_KEY` repo secrets.
+  README's Configuration section recommends Groq for CI specifically, given
+  Gemini's free-tier 20/day cap was hit repeatedly throughout this project's
+  own development.
+- [x] `requirements.txt`: `PyYAML>=6.0` added as a direct dependency (was
+  already present transitively, but the new workflow test imports it directly).
+- [x] `tests/test_github_actions_workflow.py` (new) — structural checks against
+  the parsed YAML: valid syntax, correct trigger types, `pull-requests: write`
+  permission present (required for `gh pr comment` to succeed), full-history
+  checkout, PR-event SHAs used (not branch names), `GITHUB_TOKEN`-based
+  comment posting, both provider env vars present. 7/7 passing.
+- [x] `README.md`: new "Continuous integration" section explaining the
+  workflow and how to enable it in a fork (which secret/variable to set).
+
+### A real YAML gotcha caught while validating the workflow, before it ever reached GitHub
+
+PyYAML (following YAML 1.1) parses a bare `on:` key as the **boolean `True`**,
+not the string `"on"` — a well-known GitHub Actions footgun. GitHub's own
+workflow parser special-cases `on` correctly regardless, so the workflow
+would have run fine as originally written; but it would have silently broken
+**this phase's own structural test** (`workflow["on"]` would raise `KeyError`
+against a dict keyed by `True`) and any other YAML tooling run against the
+file. Caught immediately by running the workflow through `yaml.safe_load()`
+locally before writing the test — fixed by quoting the key (`"on":`).
+`test_workflow_triggers_on_pull_request_events`'s docstring-style comment
+documents why the quotes matter, so a future edit doesn't accidentally drop
+them assuming they're just style.
+
+### Verification — the one phase that couldn't be fully live-tested this session
+
+This repo has **no git remote and no `gh` CLI available** in this environment
+(confirmed via `git remote -v` and `which gh` before starting) — so, unlike
+every other phase, there was no way to push this workflow to a real GitHub
+repository and watch it actually fire on a real PR. Creating a real GitHub
+repo and pushing to it would also be a visible, external action worth
+confirming with the user first, not something to do silently mid-phase.
+
+What **was** verified for real, to get as close as possible:
+
+- [x] The workflow YAML parses correctly and has the expected structure
+  (trigger, permissions, all 8 steps) — `tests/test_github_actions_workflow.py`, 7/7.
+- [x] **The exact CLI invocation the workflow runs** —
+  `code-review-auditor --repo . --base <sha> --head <sha> --output review.md`,
+  using real commit SHAs (not branch names, matching exactly what
+  `github.event.pull_request.base.sha`/`.head.sha` would provide) — was run
+  for real against `sample_bad_repo`, with a live Groq call. Completed
+  successfully end-to-end: real findings, real LLM prose, `review.md` written
+  to disk with the exact content `gh pr comment --body-file review.md` would post.
+- [x] Full test suite green: 75/75 (68 prior + 7 new).
+
+**Not verified**: an actual GitHub Actions runner executing this file, a real
+`gh pr comment` call succeeding against a real PR, and the `GITHUB_TOKEN`
+auto-provisioning/permissions actually working as expected on a real repo.
+These are standard, well-established patterns (this exact
+checkout-then-diff-then-comment shape is common across PR-bot Actions), but
+"well-established pattern" is not the same standard of proof this project has
+held every other phase to — flagging that gap explicitly rather than quietly
+lowering the bar for this one phase.
+
+### Exit criteria
+
+- [x] Workflow triggers on the right PR events, checks out full history
+- [x] Reuses the exact same CLI/graph as local/manual runs - no CI-specific
+  code path that could drift from what a human running this locally sees
+- [x] Both LLM providers supported via repo variable/secrets
+- [x] Audit trail (`run_logs/`) preserved as a CI artifact
+- [ ] **Not met, explicitly**: a real GitHub Actions run actually succeeding
+  end-to-end against a real PR. Revisit once this repo has a GitHub remote.
 
 ---
 

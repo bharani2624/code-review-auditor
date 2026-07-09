@@ -1,15 +1,9 @@
+from auditor.constants import SYNTHESIZER_STATE_KEYS
 from auditor.logging_utils import get_logger
 from auditor.models.batch import TaskResult
 from auditor.state import AuditState
 
 logger = get_logger("auditor.nodes.synthesizer")
-
-# Routing table: sub_agent name → (findings-list key in AuditState, errors-list key)
-_STATE_KEYS = {
-    "static_analysis": ("static_findings", "static_analysis_errors"),
-    "security_scan": ("security_findings", "security_scan_errors"),
-    "git_history": ("git_history_signals", "git_history_errors"),
-}
 
 
 # Input state:
@@ -41,14 +35,14 @@ def synthesizer_node(state: AuditState) -> dict:
     workers used to populate directly.
     """
     updates: dict[str, list] = {}
-    for findings_key, errors_key in _STATE_KEYS.values():
+    for findings_key, errors_key in SYNTHESIZER_STATE_KEYS.values():
         updates[findings_key] = []
         updates[errors_key] = []
 
     for batch in state.get("completed_batches", []):
         for result_dict in batch:
             result = TaskResult(**result_dict)
-            findings_key, errors_key = _STATE_KEYS[result.sub_agent]
+            findings_key, errors_key = SYNTHESIZER_STATE_KEYS[result.sub_agent]
             updates[findings_key].extend(result.tool_findings)
             if result.error:
                 updates[errors_key].append(result.error)

@@ -2,10 +2,9 @@ import json
 
 from langchain_core.tools import tool
 
+from auditor.constants import SCANNABLE_EXTENSIONS
 from auditor.context import get_repo_path, get_tool_timeout
 from auditor.tools.semgrep_tool import run_semgrep
-
-_SCANNABLE_EXTENSIONS = (".py", ".js", ".jsx", ".ts", ".tsx")
 
 
 # Input:  file_paths=["app.py", "README.md"],
@@ -27,7 +26,7 @@ def run_security_scan(file_paths: list[str], repo_path: str, timeout: int) -> di
     rationale as static_analysis_tool.py - so a second scanner can be added
     later by extending this one file.
     """
-    scannable = [f for f in file_paths if f.endswith(_SCANNABLE_EXTENSIONS)]
+    scannable = [f for f in file_paths if f.endswith(SCANNABLE_EXTENSIONS)]
     result = run_semgrep(scannable, repo_path, timeout)
 
     findings = [f.model_dump() for f in result.findings]

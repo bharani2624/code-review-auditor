@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from langchain_core.messages import HumanMessage, ToolMessage
 
+from auditor.constants import FINDINGS_KEY
 from auditor.context import set_repo_path, set_tool_timeout
 from auditor.logging_utils import get_logger
 from auditor.models.batch import OrchestratorOutput, TaskResult, TaskSpec
@@ -11,14 +12,6 @@ from auditor.state import AuditState
 from auditor.workers.factory import get_worker_graph
 
 logger = get_logger("auditor.nodes.run_batch")
-
-# Which JSON key each sub-agent's tool puts its structured results under.
-# static/security → "findings"; git_history → "signals"
-_FINDINGS_KEY = {
-    "static_analysis": "findings",
-    "security_scan": "findings",
-    "git_history": "signals",
-}
 
 _TIMEOUTS = {
     "static_analysis": lambda: settings.static_analysis_timeout_seconds,
@@ -87,7 +80,7 @@ def _run_task(task: TaskSpec, repo_path: str) -> TaskResult:
     # Tool-groundedness safeguard: findings/signals come ONLY from ToolMessage
     # payloads (the tool's actual return value), never from the agent's final
     # prose summary - that summary may only be used as free-text narration.
-    key = _FINDINGS_KEY[task.sub_agent]
+    key = FINDINGS_KEY[task.sub_agent]
     tool_findings: list[dict] = []
     errors: list[str] = []
     saw_tool_call = False

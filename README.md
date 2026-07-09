@@ -74,6 +74,54 @@ deterministic task plan, but the sub-agents themselves still can't run — the
 pipeline degrades gracefully (empty findings, no crash) rather than silently
 lying about what it checked.
 
+### Why Plan-and-Execute *and* ReAct, not one or the other
+
+This is a deliberate hybrid, not an either/or choice:
+
+- **orchestrator → run_batch is Plan-and-Execute.** One LLM call decomposes
+  the diff into a typed `Batch` (which sub-agents run, what task each gets,
+  parallel vs. sequential), and `run_batch_node` mechanically executes that
+  plan — no re-planning loop.
+- **Each sub-agent is ReAct.** Inside its own execution, a sub-agent reasons
+  about calling its one tool, observes the result, and narrates — a bounded
+  reason → act → observe loop.
+
+This split is the right fit specifically at the *orchestration* layer,
+for three reasons:
+
+1. **Parallelism.** A single continuous ReAct loop deciding "which sub-agent
+   next" is inherently sequential. An explicit `Batch` with
+   `execution: "parallel"` is what lets `run_batch_node` actually fan out all
+   3 sub-agents on real threads — that's lost if planning and execution share
+   one loop.
+2. **Auditability.** A typed, logged "here's what I decided to run and why"
+   step, separate from "here's what happened when I ran it," is what makes
+   the JSONL audit trail legible. Blend planning into one continuous ReAct
+   trace and "we decided wrong" vs. "the tool call failed" become hard to
+   tell apart.
+3. **The decomposition is static, not discovery-dependent.** The orchestrator
+   doesn't need intermediate results to decide "run static analysis on these
+   files" — it's fully decomposable from the diff alone. That's the textbook
+   condition for Plan-and-Execute; when the next step genuinely depends on
+   what a previous one returns, that's where ReAct's tighter loop earns its
+   keep instead.
+
+**An honest limitation of the current design:** the ReAct layer at the
+sub-agent level is somewhat underexploited *today*. Each sub-agent has
+exactly one tool and, in practice, makes exactly one call to it — there's
+very little actual multi-step reasoning happening, so each sub-agent call
+pays for an extra LLM round-trip (latency, cost, a place for the model to
+skip the tool call or hallucinate) for what's currently a near-deterministic
+single invocation. ReAct earns its cost when a sub-agent has to decide
+*between* tools, retry with adjusted arguments, or make a follow-up call
+based on what it observed — none of which happens here yet. If no sub-agent
+is ever given a second tool or adaptive retry logic, collapsing that layer to
+a plain (non-agentic) LLM call would be a reasonable simplification. It's
+built as ReAct today because it mirrors a proven orchestrator/ReAct-worker
+pattern and leaves room for that future (e.g. a `security_scan` sub-agent
+that gains a second tool like `bandit` alongside `semgrep`, and needs to
+choose between them).
+
 ### Repo layout
 
 ```
@@ -237,6 +285,19 @@ code-review-auditor --repo examples/sample_bad_repo --base main --head feature
 
 See `examples/demo/README.md` for a walkthrough of exactly what it finds and
 why, plus a real captured sample of the report.
+
+## Continuous integration
+
+`.github/workflows/review.yml` runs this tool against every pull request and
+posts the report as a PR comment — same CLI, same graph, just triggered by
+GitHub instead of your terminal. It uses the PR's exact base/head commit SHAs
+from the event payload (not `--pr`/`--github-repo`, since the workflow
+already has both SHAs without another API round-trip).
+
+To enable it in your own fork/repo: add a `GEMINI_API_KEY` or `GROQ_API_KEY`
+repository secret (matching whichever `LLM_PROVIDER` repo variable you set —
+defaults to `gemini`), and the workflow picks it up automatically on the next
+PR.
 
 ## Development
 

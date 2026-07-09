@@ -2,6 +2,7 @@ import json
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from auditor.constants import FIX_SOURCE_LABEL, SEVERITY_RANK
 from auditor.llm import get_llm
 from auditor.llm_utils import invoke_structured_with_retry
 from auditor.logging_utils import get_logger
@@ -11,14 +12,6 @@ from auditor.prompts.loader import load_node_prompt
 from auditor.state import AuditState
 
 logger = get_logger("auditor.nodes.writer")
-
-_SEVERITY_RANK = {"error": 2, "warning": 1, "info": 0}
-
-_FIX_SOURCE_LABEL = {
-    "tool_autofix": "✓ deterministic fix",
-    "llm_suggested": "🤖 AI-suggested, review before applying",
-    "none": "no suggested fix",
-}
 
 
 # Deterministic fallback used when the Gemini call fails - mirrors the
@@ -34,7 +27,7 @@ def _rule_based_writer_output(findings: list[AggregatedFinding]) -> WriterOutput
         return WriterOutput(summary="No findings.", explanations=[])
 
     files = {f.file for f in findings}
-    worst = max((f.severity for f in findings), key=lambda s: _SEVERITY_RANK[s])
+    worst = max((f.severity for f in findings), key=lambda s: SEVERITY_RANK[s])
     summary = f"{len(findings)} finding(s) across {len(files)} file(s). Worst severity: {worst}."
     return WriterOutput(
         summary=summary,
@@ -106,9 +99,9 @@ def _get_writer_output(findings: list[AggregatedFinding]) -> WriterOutput:
 #   **Suggested Fix:** no suggested fix (no tool autofix available and LLM call failed: ...)
 def _render_suggested_fix(suggestion: FixSuggestion | None) -> str:
     if suggestion is None:
-        return f"**Suggested Fix:** {_FIX_SOURCE_LABEL['none']}"
+        return f"**Suggested Fix:** {FIX_SOURCE_LABEL['none']}"
 
-    label = _FIX_SOURCE_LABEL[suggestion.suggestion_source]
+    label = FIX_SOURCE_LABEL[suggestion.suggestion_source]
     if suggestion.diff_text:
         return f"**Suggested Fix:** {label}\n```diff\n{suggestion.diff_text}\n```"
     if suggestion.reason:
@@ -163,7 +156,7 @@ def writer_node(state: AuditState) -> dict:
     explanations_by_id = {e.finding_id: e.explanation for e in writer_output.explanations}
 
     sorted_findings = sorted(
-        findings, key=lambda f: _SEVERITY_RANK[f.severity], reverse=True
+        findings, key=lambda f: SEVERITY_RANK[f.severity], reverse=True
     )
     sections = [
         _render_finding_section(

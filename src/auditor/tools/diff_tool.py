@@ -1,31 +1,14 @@
-import re
 import subprocess
 from typing import Literal
 
+from auditor.constants import GIT_STATUS_MAP, HUNK_RE, LANGUAGE_BY_EXT
 from auditor.models.diff import ChangedFile, DiffResult
-
-_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-
-_LANGUAGE_BY_EXT = {
-    ".py": "python",
-    ".js": "javascript",
-    ".jsx": "javascript",
-    ".ts": "typescript",
-    ".tsx": "typescript",
-    ".md": "markdown",
-}
-
-_STATUS_MAP = {
-    "A": "added",
-    "M": "modified",
-    "D": "deleted",
-}
 
 
 # Input:  path, e.g. "app.py"
 # Output: language string, e.g. "python" (falls back to "other" for unrecognized extensions)
 def _classify_language(path: str) -> str:
-    for ext, lang in _LANGUAGE_BY_EXT.items():
+    for ext, lang in LANGUAGE_BY_EXT.items():
         if path.endswith(ext):
             return lang
     return "other"
@@ -66,7 +49,7 @@ def _parse_name_status(output: str) -> dict[str, str]:
         if status_code.startswith("R"):
             statuses[parts[2]] = "renamed"
         else:
-            statuses[parts[1]] = _STATUS_MAP.get(status_code[0], "modified")
+            statuses[parts[1]] = GIT_STATUS_MAP.get(status_code[0], "modified")
     return statuses
 
 
@@ -109,7 +92,7 @@ def _parse_line_hunks(diff_text: str) -> dict[str, dict[str, list[int]]]:
             continue
 
         if line.startswith("@@ "):
-            match = _HUNK_RE.match(line)
+            match = HUNK_RE.match(line)
             if match:
                 removed_cursor = int(match.group(1))
                 added_cursor = int(match.group(3))

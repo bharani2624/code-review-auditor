@@ -1,18 +1,15 @@
 import json
-import re
 import subprocess
 
 from langchain_core.tools import tool
 
+from auditor.constants import FIX_COMMIT_RE
 from auditor.context import get_repo_path, get_tool_timeout
 from auditor.logging_utils import get_logger
 from auditor.models.history import GitHistorySignal
 from auditor.settings import settings
 
 logger = get_logger("auditor.tools.git_history")
-
-# Commit subjects matching any of these words count as "fix" commits
-_FIX_RE = re.compile(r"\b(fix|bug|revert|hotfix)\b", re.I)
 
 
 # Input:  [12, 13, 14, 20, 21]
@@ -143,7 +140,7 @@ def run_git_history(
             continue
 
         touch_count = len(subjects)
-        fix_commit_count = sum(1 for s in subjects if _FIX_RE.search(s))
+        fix_commit_count = sum(1 for s in subjects if FIX_COMMIT_RE.search(s))
         if fix_commit_count >= 2:
             risk_note = "recurring fix history"
         elif touch_count >= 5:

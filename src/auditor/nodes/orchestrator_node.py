@@ -2,6 +2,7 @@ import json
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from auditor.constants import ALL_SUB_AGENTS, CODE_LANGUAGES
 from auditor.llm import get_llm
 from auditor.llm_utils import invoke_structured_with_retry
 from auditor.logging_utils import get_logger
@@ -12,15 +13,12 @@ from auditor.state import AuditState
 
 logger = get_logger("auditor.nodes.orchestrator")
 
-_CODE_LANGUAGES = {"python", "javascript", "typescript"}
-_ALL_SUB_AGENTS = ("static_analysis", "security_scan", "git_history")
-
 
 # Input:  DiffResult(changed_files=[ChangedFile(path="app.py", language="python"),
 #                                    ChangedFile(path="README.md", language="markdown")])
 # Output: [ChangedFile(path="app.py", language="python")]   (README.md dropped)
 def _code_files(diff: DiffResult) -> list[ChangedFile]:
-    return [f for f in diff.changed_files if f.language in _CODE_LANGUAGES]
+    return [f for f in diff.changed_files if f.language in CODE_LANGUAGES]
 
 
 # Input:  sub_agent="git_history",
@@ -56,7 +54,7 @@ def _rule_based_batch(diff: DiffResult) -> OrchestratorOutput:
         return OrchestratorOutput(done=True, tasks=[], notes=["no applicable code files"])
     tasks = [
         TaskSpec(sub_agent=sub_agent, task=_build_task_text(sub_agent, files))
-        for sub_agent in _ALL_SUB_AGENTS
+        for sub_agent in ALL_SUB_AGENTS
     ]
     return OrchestratorOutput(done=True, tasks=tasks, execution="parallel")
 
@@ -103,7 +101,7 @@ def orchestrator_node(state: AuditState) -> dict:
     # than silently skipping that capability.
     if files:
         covered = {t.sub_agent for t in output.tasks}
-        for sub_agent in _ALL_SUB_AGENTS:
+        for sub_agent in ALL_SUB_AGENTS:
             if sub_agent not in covered:
                 logger.warning("orchestrator omitted %s; injecting fallback task", sub_agent)
                 output = output.model_copy(

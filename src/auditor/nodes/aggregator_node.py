@@ -1,3 +1,10 @@
+from auditor.constants import (
+    RISK_BOOST,
+    SECURITY_TOOLS,
+    SEVERITY_RANK,
+    STYLE_TOOLS,
+    TOOL_BASE_CONFIDENCE,
+)
 from auditor.logging_utils import get_logger
 from auditor.models.findings import AggregatedFinding, Finding
 from auditor.models.history import GitHistorySignal
@@ -5,22 +12,11 @@ from auditor.state import AuditState
 
 logger = get_logger("auditor.nodes.aggregator")
 
-_SEVERITY_RANK = {"error": 2, "warning": 1, "info": 0}
-_TOOL_BASE_CONFIDENCE = {"ruff": 0.5, "eslint": 0.5, "semgrep": 0.6}
-_STYLE_TOOLS = {"ruff", "eslint"}
-_SECURITY_TOOLS = {"semgrep"}
-
-# risk_note values produced by git_history_tool → how much confidence to add
-_RISK_BOOST = {
-    "recurring fix history": 0.3,
-    "frequently modified": 0.15,
-}
-
 
 # Input:  [Finding(severity="warning"), Finding(severity="error"), ...]
 # Output: "error"  (whichever severity has the highest rank)
 def _highest_severity(findings: list[Finding]) -> str:
-    return max((f.severity for f in findings), key=lambda s: _SEVERITY_RANK[s])
+    return max((f.severity for f in findings), key=lambda s: SEVERITY_RANK[s])
 
 
 # Input:  {"ruff", "semgrep"}
@@ -28,9 +24,9 @@ def _highest_severity(findings: list[Finding]) -> str:
 # Input:  {"ruff"}
 # Output: "style"
 def _category(source_tools: set[str]) -> str:
-    if source_tools & _SECURITY_TOOLS:
+    if source_tools & SECURITY_TOOLS:
         return "security"
-    if source_tools & _STYLE_TOOLS:
+    if source_tools & STYLE_TOOLS:
         return "style"
     return "other"
 
@@ -45,7 +41,7 @@ def _git_history_boost(file: str, signals_by_file: dict[str, GitHistorySignal]) 
     signal = signals_by_file.get(file)
     if not signal:
         return 0.0
-    return _RISK_BOOST.get(signal.risk_note, 0.0)
+    return RISK_BOOST.get(signal.risk_note, 0.0)
 
 
 # Input:  static_findings   = [{"file":"app.py","line":3,"rule_id":"F401","source_tool":"ruff",...}]
@@ -122,7 +118,7 @@ def aggregate_findings(
         #   base = min(0.5 + 0.6, 0.9) = 0.9          # tool bases, capped at 0.9
         #   boost = 0.3 if risk_note="recurring fix history" else 0.0
         #   confidence = min(0.9 + 0.3, 1.0) = 1.0    # then capped at 1.0
-        base_confidence = min(sum(_TOOL_BASE_CONFIDENCE[t] for t in source_tools), 0.9)
+        base_confidence = min(sum(TOOL_BASE_CONFIDENCE[t] for t in source_tools), 0.9)
         confidence = min(base_confidence + _git_history_boost(file, signals_by_file), 1.0)
 
         # Output AggregatedFinding for this (file, line):

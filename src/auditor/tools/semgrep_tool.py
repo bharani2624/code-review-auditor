@@ -1,12 +1,11 @@
 import json
 import subprocess
 
+from auditor.constants import SEMGREP_SEVERITY_MAP
 from auditor.logging_utils import get_logger
 from auditor.models.findings import Finding, ToolRunResult
 
 logger = get_logger("auditor.tools.semgrep")
-
-_SEVERITY_MAP = {"ERROR": "error", "WARNING": "warning", "INFO": "info"}
 
 
 # Input:  file_paths=["app.py"], repo_path="/Users/abd/my-app", timeout=60
@@ -80,7 +79,7 @@ def run_semgrep(file_paths: list[str], repo_path: str, timeout: int) -> ToolRunR
             rule_id=result["check_id"],
             message=result.get("extra", {}).get("message", ""),
             # Map Semgrep's UPPER severity strings onto our lowercase Literal
-            severity=_SEVERITY_MAP.get(result.get("extra", {}).get("severity", ""), "warning"),
+            severity=SEMGREP_SEVERITY_MAP.get(result.get("extra", {}).get("severity", ""), "warning"),
             source_tool="semgrep",
             raw=result,
         )

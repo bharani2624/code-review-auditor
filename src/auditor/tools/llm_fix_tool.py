@@ -3,12 +3,11 @@ import os
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
+from auditor.constants import LLM_FIX_WINDOW_LINES
 from auditor.llm import get_llm
 from auditor.llm_utils import invoke_structured_with_retry
 from auditor.models.findings import AggregatedFinding, FixSuggestion
 from auditor.prompts.loader import load_node_prompt
-
-_WINDOW_LINES = 10
 
 
 class _LlmFixOutput(BaseModel):
@@ -29,7 +28,7 @@ class _LlmFixOutput(BaseModel):
 #
 # Output (line=10, short file): a numbered text block like:
 #   "1: import os\n2: import subprocess\n...\n10: subprocess.run(cmd, shell=True)\n..."
-def _read_code_window(file_path: str, repo_path: str, line: int, window: int = _WINDOW_LINES) -> str:
+def _read_code_window(file_path: str, repo_path: str, line: int, window: int = LLM_FIX_WINDOW_LINES) -> str:
     full_path = os.path.join(repo_path, file_path)
     try:
         with open(full_path) as f:
