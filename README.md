@@ -274,13 +274,13 @@ code-review-auditor --output review.md   # writes the report to a file, still pr
 
 ## Demo
 
-`examples/sample_bad_repo/` is a tiny fixture git repo (checked into this
-repo) with real, intentional issues on its `feature` branch, so you can see
-the whole pipeline run against something concrete without needing a real
-external project:
+`examples/sample_bad_repo/` is a tiny fixture with real, intentional issues,
+committed directly into this repo's own history (between the `demo-base` and
+`demo-feature` tags) so you can see the whole pipeline run against something
+concrete without needing a real external project:
 
 ```bash
-code-review-auditor --repo examples/sample_bad_repo --base main --head feature
+code-review-auditor --repo . --base demo-base --head demo-feature
 ```
 
 See `examples/demo/README.md` for a walkthrough of exactly what it finds and

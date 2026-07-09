@@ -878,6 +878,67 @@ lowering the bar for this one phase.
 
 ---
 
+## Post-Phase-8 fix: `sample_bad_repo` was never actually reaching GitHub
+
+The user pushed this repo to a real GitHub remote (`bharani2624/code-review-auditor`)
+to start Phase 8's live testing. First check before touching anything: `git
+log --all -- examples/sample_bad_repo` and `git show HEAD:examples/sample_bad_repo`
+on the pushed commit showed the directory had **never actually been committed**
+— `git status` only ever showed it as a single untracked directory (`??`),
+never expanding to its individual files.
+
+**Root cause:** `examples/sample_bad_repo/` had its own `.git` folder (it was
+built in Day 1 as a real standalone git repo specifically so it could have
+`main`/`feature` branches for the CLI's `--base`/`--head` diffing to work
+against). A nested `.git` is a hard boundary for the parent repo — git treats
+it like a submodule gitlink and silently skips its contents entirely unless
+explicitly added as a submodule. This had been true since Day 1 and was
+never caught, because every verification in Phases 1-8 ran the CLI locally
+against the working-tree copy on disk, which was never affected — only
+`git push` was.
+
+**Fixed** (user chose "flatten to plain files" over "add as a submodule" or
+"drop it from the pushed repo," when asked): `rm -rf examples/sample_bad_repo/.git`,
+then rebuilt the demonstration history as a real linear sequence of commits
+**in the main repo itself**, replacing the old nested `main`/`feature` branches:
+
+- `demo-base` (tag) — clean `app.py`/`app.js`/`eslint.config.js`
+- 4 subsequent commits reproducing the original nested repo's issue sequence
+  (unused Python import, unused JS var, the `shell=True` subprocess call, and
+  a second `fix:`-prefixed commit touching the same lines) — mirroring the
+  original fixture's commit messages where it made sense to
+- `demo-feature` (tag) — the final "bad" state
+
+Using **tags** rather than branches was a deliberate choice: a persistent
+`feature` branch in the main repo would look like unmerged work-in-progress
+and could drift or conflict with real development; tags are inert pointers
+that stay meaningful regardless of what `main` does afterward. All CLI/README
+invocations changed from `--repo examples/sample_bad_repo --base main --head
+feature` to `--repo . --base demo-base --head demo-feature`.
+
+- [x] `.gitignore` extended: `examples/sample_bad_repo/package-lock.json`,
+  `examples/sample_bad_repo/.ruff_cache/` (previously covered by the fixture's
+  own now-deleted nested `.gitignore`).
+- [x] `README.md` and `examples/demo/README.md` updated to the new invocation;
+  the demo doc's sample report **re-captured fresh** against the flattened
+  fixture (file paths in the report are now `examples/sample_bad_repo/app.py`
+  instead of bare `app.py`, since the CLI runs from the outer repo root now).
+
+### Verification
+
+- [x] Ran `code-review-auditor --repo . --base demo-base --head demo-feature`
+  for real, with a live Groq call — confirmed the same 2 findings (ruff F401,
+  semgrep `subprocess-shell-true`), the same "recurring fix history" confidence
+  boost (0.8, unchanged from before flattening — confirming the two `fix:`
+  commits between the tags reproduce the original signal correctly), and both
+  fixes still resolved via `tool_autofix`.
+- [x] Full test suite green: 75/75 — confirmed unaffected, since
+  `test_diff_tool.py`/`test_git_history_tool.py` use their own isolated
+  `tmp_path` git fixtures via `conftest.py`, never `examples/sample_bad_repo`
+  itself.
+
+---
+
 ## Reference files (read for pattern, don't copy verbatim)
 
 - `/Users/abd/niti-agents/src/hybrid_rca/core/query_executor.py` — `ToolRunner` dispatch shape
