@@ -172,3 +172,27 @@ def get_diff(repo_path: str, base_ref: str, head_ref: str) -> DiffResult:
         head_ref=head_ref,
         changed_files=changed_files,
     )
+
+
+# Input:  repo_path="examples/sample_bad_repo" (currently checked out on branch "feature")
+#
+# Command used: git rev-parse --abbrev-ref HEAD
+#
+# Output: "feature", or None if the repo is in a detached-HEAD state (result
+#         would literally be the string "HEAD") or the command fails (not a
+#         git repo, git missing, etc.) - lets the CLI fall back to requiring
+#         an explicit --head rather than reviewing an ambiguous ref.
+def get_current_branch(repo_path: str) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        return None
+    if proc.returncode != 0:
+        return None
+    branch = proc.stdout.strip()
+    return branch if branch and branch != "HEAD" else None

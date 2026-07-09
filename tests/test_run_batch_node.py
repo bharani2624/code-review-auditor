@@ -51,7 +51,7 @@ def test_run_batch_extracts_tool_findings_not_llm_prose(mock_get_worker_graph):
         AIMessage(content="No tool findings, but I suspect there's a SQL injection here anyway."),
     ]
 
-    def _side_effect(sub_agent, repo_path, timeout):
+    def _side_effect(sub_agent):
         return _stub_worker(static_messages if sub_agent == "static_analysis" else security_messages)
 
     mock_get_worker_graph.side_effect = _side_effect

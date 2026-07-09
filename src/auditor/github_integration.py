@@ -1,6 +1,6 @@
 from github import Github
 
-from config.settings import settings
+from auditor.settings import settings
 
 
 # Input:  github_repo="owner/repo", pr_number=42

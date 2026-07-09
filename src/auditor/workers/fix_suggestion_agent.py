@@ -1,9 +1,9 @@
 from auditor.logging_utils import get_logger
 from auditor.models.findings import AggregatedFinding, FixSuggestion
+from auditor.settings import settings
 from auditor.state import AuditState
 from auditor.tools.autofix_tool import get_tool_autofix
 from auditor.tools.llm_fix_tool import suggest_fix_llm
-from config.settings import settings
 
 logger = get_logger("auditor.workers.fix_suggestion")
 

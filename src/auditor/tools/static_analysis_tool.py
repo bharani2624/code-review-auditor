@@ -2,6 +2,7 @@ import json
 
 from langchain_core.tools import tool
 
+from auditor.context import get_repo_path, get_tool_timeout
 from auditor.tools.eslint_tool import run_eslint
 from auditor.tools.ruff_tool import run_ruff
 
@@ -45,17 +46,16 @@ def run_static_analysis(file_paths: list[str], repo_path: str, timeout: int) -> 
     return {"findings": findings, "errors": errors}
 
 
-def build_static_analysis_tool(repo_path: str, timeout: int):
-    """Bind repo_path/timeout at construction time (never LLM-supplied args) and
-    return a `@tool`-wrapped function for the static_analysis ReAct sub-agent.
-    """
-
-    @tool
-    def static_analysis_tool(file_paths: list[str]) -> str:
-        """Run static analysis (ruff for Python, eslint for JS/TS) on the given
-        file paths. Returns a JSON object with "findings" and "errors"."""
-        # Returns a JSON *string* (not a dict) so run_batch_node controls
-        # deserialization via json.loads(ToolMessage.content).
-        return json.dumps(run_static_analysis(file_paths, repo_path, timeout))
-
-    return static_analysis_tool
+# Input:  file_paths=["app.py"]  (the only argument the LLM supplies)
+#
+# repo_path/timeout are never LLM-supplied - read from context (set by
+# run_batch_node before this sub-agent runs), mirroring niti-agents'
+# get_tenant_id() pattern in src/tools/metric_tools.py.
+#
+# Output: '{"findings": [...], "errors": []}'  (JSON *string*, not a dict, so
+#         run_batch_node controls deserialization via json.loads(ToolMessage.content))
+@tool
+def static_analysis_tool(file_paths: list[str]) -> str:
+    """Run static analysis (ruff for Python, eslint for JS/TS) on the given
+    file paths. Returns a JSON object with "findings" and "errors"."""
+    return json.dumps(run_static_analysis(file_paths, get_repo_path(), get_tool_timeout()))

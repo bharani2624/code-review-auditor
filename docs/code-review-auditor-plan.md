@@ -22,10 +22,10 @@
 | 4 | Aggregator (`AggregatedFinding`) | ✅ DONE |
 | 5 | Fix Suggestion Agent | ✅ DONE |
 | 6 | Writer node + full graph wiring | ✅ DONE |
-| 7 | README + demo | ⏳ not started |
+| 7 | README + demo | ✅ DONE |
 | 8 | GitHub Actions | ⏳ not started |
 
-**Next concrete action:** Phase 7 — README (mermaid diagram, pitch, setup) + a demo script/doc under `examples/demo/` using a real public repo.
+**Next concrete action:** Phase 8 — GitHub Actions workflow (built last, per explicit ordering).
 
 ---
 
@@ -193,9 +193,9 @@ re-scan) but isn't expected to fire — an intentional simplification, not a bug
 - [x] **`src/auditor/nodes/run_batch_node.py`** — `ThreadPoolExecutor` used for parallel execution instead of `asyncio.gather` (the CLI calls `graph.invoke` synchronously, not from within an event loop, so threads avoid nested-loop issues while still calling out to the same sync `.invoke()` on each worker graph). Extracts `tool_findings` strictly from `ToolMessage` payloads (JSON-decoded), never from the final AIMessage's prose — verified with an adversarial test (`test_run_batch_node.py`) where the agent's final message claims a finding never returned by the tool.
 - [x] **`src/auditor/nodes/synthesizer_node.py`** — mechanical, no LLM call, routes by `sub_agent` into `static_findings`/`security_findings`/`git_history_signals` + matching `*_errors`.
 - [x] **`src/auditor/workers/react_agent.py`** — thin wrapper over `langgraph.prebuilt.create_react_agent`.
-- [x] **`src/auditor/workers/factory.py`** — `get_worker_graph(sub_agent_id, repo_path, timeout)`. Takes `repo_path`/`timeout` as explicit params (not a module-level contextvar) since each CLI run has its own repo/timeouts — simpler and more testable than global state.
-- [x] **`src/auditor/tools/worker_tools.py`** — `WORKER_TOOL_BUILDERS: dict[str, Callable]` mapping each sub-agent id to a **builder function** (`build_static_analysis_tool(repo_path, timeout) -> BaseTool`), not a list of pre-built tool objects — each CLI run needs tools bound to that run's specific repo_path/timeout, so tools are constructed fresh per run rather than as module-level singletons.
-- [x] **`@tool`-decorated builders**, thin wrappers around the *existing, unchanged* deterministic functions, each returning a **JSON string** (not a dict) so `run_batch_node` controls deserialization exactly rather than depending on LangChain's default stringification of a dict return value:
+- [x] **`src/auditor/workers/factory.py`** — `get_worker_graph(sub_agent_id, repo_path, timeout)`. Takes `repo_path`/`timeout` as explicit params (not a module-level contextvar) since each CLI run has its own repo/timeouts — simpler and more testable than global state. **Superseded — see "Post-Phase-3.5 amendment" below: this became a plain `get_worker_graph(sub_agent_id)`, repo_path/timeout moved to `context.py`.**
+- [x] **`src/auditor/tools/worker_tools.py`** — `WORKER_TOOL_BUILDERS: dict[str, Callable]` mapping each sub-agent id to a **builder function** (`build_static_analysis_tool(repo_path, timeout) -> BaseTool`), not a list of pre-built tool objects — each CLI run needs tools bound to that run's specific repo_path/timeout, so tools are constructed fresh per run rather than as module-level singletons. **Superseded — see below: this is now `WORKER_TOOLS`, a dict of already-`@tool`-decorated function lists, matching niti-agents' actual registry shape.**
+- [x] **`@tool`-decorated builders**, thin wrappers around the *existing, unchanged* deterministic functions, each returning a **JSON string** (not a dict) so `run_batch_node` controls deserialization exactly rather than depending on LangChain's default stringification of a dict return value. **Superseded — see below: these are now direct top-level `@tool` functions, no builder wrapper.**
   - [x] `tools/static_analysis_tool.py::build_static_analysis_tool` → wraps `run_static_analysis(...)`
   - [x] `tools/security_scan_tool.py::build_security_scan_tool` → wraps `run_security_scan(...)`
   - [x] `tools/git_history_tool.py::build_git_history_tool` → wraps `run_git_history(...)`, takes `line_ranges: dict[str, list[int]]` as a second tool argument the agent must pass through verbatim
@@ -246,6 +246,70 @@ re-scan) but isn't expected to fire — an intentional simplification, not a bug
 > crash) but produces zero findings. Documented in `docs/subagent-architecture.md`'s
 > "Trade-offs" section; still no decision from the user on whether a bypass/demo
 > mode is wanted for the no-key case — revisit if a fully offline demo path matters.
+
+### Post-Phase-3.5 amendment: tools are now direct `@tool` functions, matching niti-agents exactly
+
+The original implementation above used `build_*_tool(repo_path, timeout)` factory
+functions returning a `@tool`-decorated closure — repo_path/timeout were bound
+via Python closure at call time, not exposed to the LLM. This worked, but on
+inspection of niti-agents' *actual* tool files (`src/tools/metric_tools.py`,
+`src/utils/tenant_context.py`) the real pattern is different: `@tool` is
+applied directly to a top-level function, and per-request context (`tenant_id`)
+is read from a `ContextVar` via `get_tenant_id()`, set once via `set_tenant_id()`
+at the entry point — no builder/factory/closure layer at all.
+
+Refactored to match:
+- **`src/auditor/context.py`** (new) — `set_repo_path`/`get_repo_path`,
+  `set_tool_timeout`/`get_tool_timeout`, `clear_context()`. Direct port of
+  `tenant_context.py`'s shape (a `ContextVar`, a setter, a getter that raises a
+  clear `RuntimeError` if read before being set).
+- **`tools/static_analysis_tool.py`, `security_scan_tool.py`, `git_history_tool.py`**
+  — `build_*_tool()` factories removed; `static_analysis_tool`, `security_scan_tool`,
+  `git_history_tool` are now plain module-level functions decorated with `@tool`
+  directly, reading `repo_path`/`timeout` from `context.py` instead of a closure.
+- **`tools/worker_tools.py`** — `WORKER_TOOL_BUILDERS` (dict of builder callables)
+  → `WORKER_TOOLS` (dict of tool-object lists), now a direct import-and-list of
+  the already-decorated functions — matches niti-agents' `worker_tools.py` shape
+  exactly (e.g. `METRICS_TOOLS = [discover_metrics, get_metric_data, ...]`).
+- **`workers/factory.py::get_worker_graph`** — dropped the `repo_path`/`timeout`
+  parameters entirely; just looks up `WORKER_TOOLS[sub_agent_id]`.
+
+**A real concurrency gotcha caught while making this change (not present in
+niti-agents, which doesn't have this problem):** niti-agents runs its ReAct
+sub-agents via `asyncio.gather` inside a single event loop — `asyncio.Task`
+automatically inherits a *copy* of the caller's `contextvars.Context`, so
+setting `tenant_id` once at the entry point is visible everywhere. Our
+`run_batch_node.py` runs parallel sub-agent tasks on **real OS threads** via
+`ThreadPoolExecutor` (a deliberate Phase 3.5 simplification, since the CLI
+calls `graph.invoke()` synchronously outside any event loop). A `ContextVar`
+set in the main thread before submitting to the executor is **invisible**
+inside those worker threads — each new OS thread starts with its own default
+context, unlike an `asyncio.Task`. Naively setting `set_repo_path()` once in
+`run_batch_node` before spawning the executor would have made every tool call
+in the parallel path raise `RuntimeError: repo_path not set in context`.
+
+Fixed by moving `set_repo_path()`/`set_tool_timeout()` calls *inside*
+`_run_task()` itself — since `_run_task` is the function `executor.map()`
+actually runs on each worker thread, calling the setters as its first two
+lines means the getters further down the same call stack (same thread) see
+the values just set. Verified two ways: (1) `tests/test_context.py::test_contextvar_set_in_main_thread_is_invisible_to_a_new_thread`
+proves the underlying gotcha directly (sets a value in the main test thread,
+spawns a real `threading.Thread`, confirms `get_repo_path()` raises inside
+it); (2) ran `run_batch_node` for real (not mocked) with all 3 sub-agents in
+`execution="parallel"` against `sample_bad_repo` — the `git_history` sub-agent's
+real tool call succeeded (`error: None`, 1 real signal returned) while the
+other two hit an unrelated Gemini quota error, proving the per-thread context
+value was correctly visible to a genuinely concurrent tool call, not just in
+a single-threaded test.
+
+- [x] `tests/test_context.py` (new) — unset-raises for both getters, set-then-get
+  round-trip in the same thread, and the cross-thread-invisibility proof above. 4/4 passing.
+- [x] `tests/test_run_batch_node.py` — updated the one `get_worker_graph` mock's
+  call signature (now takes only `sub_agent`, no `repo_path`/`timeout`); no
+  behavioral test changes needed since the mock replaces `get_worker_graph`
+  entirely regardless of its real signature.
+
+**60/60 full suite passing after this refactor.**
 
 ---
 
@@ -557,10 +621,161 @@ nested model fields.
 
 ---
 
-## Phase 7 — README + demo ⏳ not started
+## Phase 7 — README + demo ✅ DONE
 
-- [ ] README: mermaid diagram, "why tool-grounded + audit trail" pitch, setup, sample-repo instructions
-- [ ] Demo script/doc using a real public repo with a known issue under `examples/demo/`
+- [x] **`README.md`** (new) — mermaid diagram of the full graph, a table mapping
+  each stage to "LLM involved?", the tool-groundedness safeguard explained
+  concretely (how `run_batch_node` extracts findings), the trade-off stated
+  plainly (no-API-key detection limitation), repo layout tour, installation,
+  configuration (shell env vars vs. local `credentials/.env`), full CLI usage
+  with concrete examples, and a demo pointer.
+- [x] **`examples/demo/README.md`** (new) — walkthrough of `sample_bad_repo`'s
+  `feature` branch (the exact ruff F401 + semgrep `shell=True` issues + the
+  git-history "recurring fix history" signal), with a **real, freshly captured**
+  markdown report (not fabricated) embedded as the expected output, and a
+  breakdown of what each part of that report demonstrates (severity sort order,
+  the confidence boost from git history, both fixes being `tool_autofix`).
+
+### Scope addition, not in the original plan text: CLI ergonomics + a real installability bug found while doing them
+
+The user asked specifically how people would actually use this in a terminal
+and to "ideate on that" — writing accurate CLI docs required first checking
+whether the CLI, as it stood, was actually usable the way the README would
+claim. It mostly wasn't:
+
+- [x] **`--repo` now defaults to `.`** (current directory) instead of being
+  required — matches the convention of `ruff`, `eslint`, `git` itself.
+- [x] **`--head` now defaults to the currently checked-out branch** (new
+  `auditor.tools.diff_tool.get_current_branch()`, via `git rev-parse
+  --abbrev-ref HEAD`, `None` on detached HEAD or a non-git directory) — running
+  `code-review-auditor` with zero arguments now reviews "what I'm currently
+  working on vs. main," the same instinct as running `pytest`/`ruff check`
+  with no arguments. Falls back to a clear `typer.BadParameter` if detection
+  fails and `--pr` wasn't given either.
+- [x] **`--output`/`-o` flag** added — writes the rendered report to a file
+  in addition to stdout, for piping into CI artifacts or PR comments later.
+- [x] **`[project.scripts]` entry point added to `pyproject.toml`**
+  (`code-review-auditor = "auditor.cli:app"`) so `pip install -e .` registers
+  a real console command usable from any directory, not just `python
+  review.py` from inside this repo.
+
+**A real bug found while verifying the entry point actually works once
+installed:** `review.py` (the old sole entry point) sat at the repo root,
+*outside* `src/` — it only ever worked because Python implicitly adds the
+current working directory to `sys.path`, which was always true when running
+`python review.py` from inside this repo, but is **not** true for an installed
+console script invoked from an arbitrary directory. Confirmed by testing
+`import review` from `/tmp`: `ModuleNotFoundError`. Fixed by moving the Typer
+app itself into `src/auditor/cli.py` (part of the installed package); `review.py`
+is now a two-line wrapper (`from auditor.cli import app`) kept only for
+running straight from a clone without installing.
+
+**A second, more significant bug found by the same check:** `config/settings.py`
+— imported via `from config.settings import settings` in six different
+`auditor` modules (`llm.py`, `logging_utils.py`, `github_integration.py`,
+`run_batch_node.py`, `git_history_tool.py`, `fix_suggestion_agent.py`) — was
+*also* a top-level package sitting outside `src/`, for the same reason niti-agents'
+own `config/` folder is outside its `src/` (a pattern this project deliberately
+mirrored back in Day 1). That mirror doesn't hold once this project's own goal
+is "installable, usable-from-anywhere CLI tool," which niti-agents (a
+long-running service, not a distributed CLI) never needed. Confirmed the same
+way: `code-review-auditor --help`, run from `/tmp` against the installed
+package, raised `ModuleNotFoundError: No module named 'config'`. Fixed by
+moving the whole `Settings` class to `src/auditor/settings.py` (deleting the
+top-level `config/` package entirely) and updating all six import sites. The
+`env_file` path (a local-dev convenience pointing at `credentials/.env`) was
+adjusted for the new file depth and reverified to still load real values
+correctly - a missing/wrong `env_file` path was already confirmed (in Phase 6's
+work) to silently no-op rather than error, so this was a "make local dev nicer"
+fix, not a functional requirement; real shell environment variables were never
+affected by this bug.
+
+### Verification (end-to-end, all run for real)
+
+- [x] `code-review-auditor --help`, run from `/tmp` (i.e. genuinely outside
+  this repo, proving it's really installed) — now works correctly, listing all
+  options, after both bugs above were fixed. Failed with `ModuleNotFoundError`
+  before the fix, for both `review` and `config`.
+- [x] `auditor.settings.settings` reverified to still load real values from
+  `credentials/.env` after the file's relative path depth changed.
+- [x] Ran the installed console command against `examples/sample_bad_repo`
+  with no `--head` given — confirmed the log line `no --head given; using
+  current branch 'feature'` and a correct diff detected, proving the
+  auto-detect path works for real, not just in a unit test.
+- [x] Full CLI run (installed command, real ruff/semgrep on `PATH`) still hit
+  the same exhausted free-tier Gemini quota from earlier phases' testing —
+  confirmed the same graceful degradation holds through the new CLI code path
+  too (clean fallback at every stage, valid empty report, no crash).
+- [x] `tests/test_diff_tool.py` — 3 new tests for `get_current_branch`
+  (checked-out branch, detached HEAD → `None`, non-git directory → `None`).
+- [x] Full test suite green: 63/63.
+
+### Exit criteria
+
+- [x] README accurately documents the actual CLI behavior (verified by
+  running the documented commands for real, not just describing intent)
+- [x] Demo doc's sample output is real, captured output, not fabricated
+- [x] The package is genuinely pip-installable and usable as a terminal
+  command from any directory - proven by testing from `/tmp`, not assumed
+
+---
+
+## Post-Phase-7 addition: selectable LLM provider (Gemini or Groq)
+
+Not part of the original plan text — added after repeatedly hitting Gemini's
+free-tier quota (20 requests/day) throughout Phases 3.5-7's testing, which
+made live LLM-driven verification impossible for most of this project's
+build. The user asked for a free alternative; Groq (console.groq.com) was
+chosen — same LangChain-compatible interface (`.with_structured_output()`,
+tool calling via `create_react_agent`), much higher free-tier rate limits,
+and noticeably faster inference.
+
+- [x] `src/auditor/llm.py` (rewrite) — `get_llm()` now branches on
+  `settings.llm_provider` (`"gemini"` default, or `"groq"`), delegating to
+  `_get_gemini_llm()`/`_get_groq_llm()`. Both provider SDKs are imported
+  lazily inside their respective branch, not at module level, so installing
+  only one provider's package doesn't break the other path. Every existing
+  call site (`orchestrator_node`, `writer_node`, `llm_fix_tool`,
+  `workers/factory.py`) required **zero changes** — they only ever called
+  `get_llm()`/`get_llm(temperature=0.0)` and used the returned model generically,
+  confirming the original single-function LLM access point paid off exactly
+  as intended.
+- [x] `src/auditor/settings.py` (extend) — `llm_provider: Literal["gemini","groq"]`,
+  `groq_api_key`, `groq_model` (default `llama-3.3-70b-versatile`, a
+  Groq-hosted model confirmed to support tool calling).
+- [x] `requirements.txt`: `langchain-groq>=0.2`.
+- [x] `credentials/.env.example` + `README.md`'s Configuration section updated
+  to document `LLM_PROVIDER`/`GROQ_API_KEY`/`GROQ_MODEL`.
+- [x] `tests/test_llm.py` (new) — provider selection (gemini vs. groq),
+  missing-key errors for each provider (clear `RuntimeError` naming the right
+  env var), model-override precedence. All mocked, no real API calls. 5/5 passing.
+
+### Verification — the first genuinely live, full LLM-driven run this entire project
+
+- [x] Minimal isolated call (`get_llm().invoke("Say OK")`) with a real Groq key
+  succeeded immediately — first successful live LLM call in this session,
+  after every Gemini attempt across Phases 3.5-7 hit the free-tier quota.
+- [x] Full CLI run against `sample_bad_repo` (`LLM_PROVIDER=groq`,
+  `llama-3.3-70b-versatile`) completed in **~7 seconds end-to-end** — orchestrator
+  planned 3 tasks, all 3 ReAct sub-agents ran and found real results (1 ruff
+  finding, 1 semgrep finding, 4 git-history signals), aggregator merged them
+  into 2 findings, fix-suggestion agent resolved both via `tool_autofix`
+  (no LLM fix call needed for either, same as prior deterministic-only runs),
+  and — for the first time — **the writer produced genuine LLM-generated prose**
+  instead of the templated fallback: a real summary paragraph and real
+  per-finding explanations, while the underlying data (severity, confidence,
+  fix labels) was identical to what the deterministic fallback path would have
+  produced. This is direct proof of the writer's core design guarantee: the
+  LLM only ever narrates, never decides structure or values.
+- [x] Full test suite green: 68/68 (63 prior + 5 new `test_llm.py` tests).
+- [x] `examples/demo/README.md` updated with this real Groq-sourced report
+  (replacing the earlier deterministic-only capture) as the primary sample
+  output, since it's a strictly better demonstration — a full live run, not a
+  partial bypass of the LLM layer.
+
+> **Note for future phases:** with a working free-tier key now available,
+> Phase 8 (and any future live-verification work) should default to
+> `LLM_PROVIDER=groq` rather than continuing to fight Gemini's 20/day cap.
 
 ---
 

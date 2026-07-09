@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-from config.settings import settings
+from auditor.settings import settings
 
 _RUN_TIMESTAMP = time.strftime("%Y%m%d_%H%M%S")
 _JSONL_PATH = os.path.join(settings.log_dir, f"run_{_RUN_TIMESTAMP}.jsonl")

@@ -3,11 +3,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from langchain_core.messages import HumanMessage, ToolMessage
 
+from auditor.context import set_repo_path, set_tool_timeout
 from auditor.logging_utils import get_logger
 from auditor.models.batch import OrchestratorOutput, TaskResult, TaskSpec
+from auditor.settings import settings
 from auditor.state import AuditState
 from auditor.workers.factory import get_worker_graph
-from config.settings import settings
 
 logger = get_logger("auditor.nodes.run_batch")
 
@@ -49,7 +50,16 @@ def _stringify_content(content) -> str:
 #         repo_path="/Users/abd/my-app"
 #
 # What happens inside:
-#   1. get_worker_graph("static_analysis", ...) builds a ReAct agent with static_analysis_tool
+#   0. set_repo_path/set_tool_timeout - IMPORTANT: this must happen here, inside
+#      the function that actually executes on the worker thread, not once
+#      upfront in run_batch_node before spawning threads. A ContextVar set in
+#      the main thread is invisible to a separate OS thread spawned via
+#      ThreadPoolExecutor (each thread gets its own default context - only
+#      asyncio Tasks inherit a copy automatically). Since _run_task itself is
+#      what executor.map() runs on each worker thread, setting the context
+#      here means the static_analysis_tool/etc. call further down this same
+#      call stack (same thread) sees the values just set.
+#   1. get_worker_graph("static_analysis") builds a ReAct agent with static_analysis_tool
 #   2. worker_graph.invoke({messages: [HumanMessage(...)]})
 #      → agent may call the tool → ToolMessage JSON like
 #        '{"findings":[{"file":"app.py","line":1,"rule_id":"F401",...}],"errors":[]}'
@@ -63,9 +73,10 @@ def _stringify_content(content) -> str:
 #
 # Output: TaskResult(sub_agent=..., content=<final prose>, tool_findings=[...], error=None|str)
 def _run_task(task: TaskSpec, repo_path: str) -> TaskResult:
-    timeout = _TIMEOUTS[task.sub_agent]()
+    set_repo_path(repo_path)
+    set_tool_timeout(_TIMEOUTS[task.sub_agent]())
     try:
-        worker_graph = get_worker_graph(task.sub_agent, repo_path, timeout)
+        worker_graph = get_worker_graph(task.sub_agent)
         result = worker_graph.invoke({"messages": [HumanMessage(content=task.task)]})
     except Exception as e:
         logger.error("sub-agent %s failed: %s", task.sub_agent, e)

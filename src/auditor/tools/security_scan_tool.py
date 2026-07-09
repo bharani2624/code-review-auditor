@@ -2,6 +2,7 @@ import json
 
 from langchain_core.tools import tool
 
+from auditor.context import get_repo_path, get_tool_timeout
 from auditor.tools.semgrep_tool import run_semgrep
 
 _SCANNABLE_EXTENSIONS = (".py", ".js", ".jsx", ".ts", ".tsx")
@@ -34,14 +35,10 @@ def run_security_scan(file_paths: list[str], repo_path: str, timeout: int) -> di
     return {"findings": findings, "errors": errors}
 
 
-def build_security_scan_tool(repo_path: str, timeout: int):
-    """Bind repo_path/timeout at construction time and return a `@tool`-wrapped
-    function for the security_scan ReAct sub-agent."""
-
-    @tool
-    def security_scan_tool(file_paths: list[str]) -> str:
-        """Run a security-focused static scan (semgrep) on the given file paths.
-        Returns a JSON object with "findings" and "errors"."""
-        return json.dumps(run_security_scan(file_paths, repo_path, timeout))
-
-    return security_scan_tool
+# Input:  file_paths=["app.py"]  (the only argument the LLM supplies)
+# repo_path/timeout read from context - see static_analysis_tool.py's comment.
+@tool
+def security_scan_tool(file_paths: list[str]) -> str:
+    """Run a security-focused static scan (semgrep) on the given file paths.
+    Returns a JSON object with "findings" and "errors"."""
+    return json.dumps(run_security_scan(file_paths, get_repo_path(), get_tool_timeout()))

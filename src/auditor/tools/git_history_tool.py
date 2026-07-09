@@ -4,9 +4,10 @@ import subprocess
 
 from langchain_core.tools import tool
 
+from auditor.context import get_repo_path, get_tool_timeout
 from auditor.logging_utils import get_logger
 from auditor.models.history import GitHistorySignal
-from config.settings import settings
+from auditor.settings import settings
 
 logger = get_logger("auditor.tools.git_history")
 
@@ -165,22 +166,23 @@ def run_git_history(
     return {"signals": signals, "errors": errors}
 
 
-def build_git_history_tool(repo_path: str, timeout: int):
-    """Bind repo_path/timeout at construction time and return a `@tool`-wrapped
-    function for the git_history ReAct sub-agent."""
-
-    @tool
-    def git_history_tool(file_paths: list[str], line_ranges: dict[str, list[int]]) -> str:
-        """Check commit history for the given file paths for recurring risk
-        signals (frequent touches, recurring fix commits). `line_ranges` must be
-        a mapping of file path to the list of added line numbers for that file,
-        taken verbatim from the task instructions. Returns a JSON object with
-        "signals" and "errors"."""
-        # LLM can only supply file_paths + line_ranges; repo_path/timeout are closed over.
-        return json.dumps(
-            run_git_history(
-                file_paths, line_ranges, repo_path, timeout, settings.git_history_max_commits
-            )
+# Input:  file_paths=["app.py"], line_ranges={"app.py": [1,2,3]}  (the only
+#         arguments the LLM supplies - it must pass line_ranges through
+#         verbatim from its task text, per prompts/workers/git_history.xml)
+# repo_path/timeout read from context - see static_analysis_tool.py's comment.
+@tool
+def git_history_tool(file_paths: list[str], line_ranges: dict[str, list[int]]) -> str:
+    """Check commit history for the given file paths for recurring risk
+    signals (frequent touches, recurring fix commits). `line_ranges` must be
+    a mapping of file path to the list of added line numbers for that file,
+    taken verbatim from the task instructions. Returns a JSON object with
+    "signals" and "errors"."""
+    return json.dumps(
+        run_git_history(
+            file_paths,
+            line_ranges,
+            get_repo_path(),
+            get_tool_timeout(),
+            settings.git_history_max_commits,
         )
-
-    return git_history_tool
+    )
